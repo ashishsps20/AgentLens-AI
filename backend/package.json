@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "check:services": "node scripts/check-services.js",
     "test": "vitest run"
   },
   "dependencies": {

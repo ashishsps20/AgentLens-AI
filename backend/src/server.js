@@ -1,10 +1,10 @@
-import mongoose from 'mongoose';
 import { app } from './app.js';
 import { config } from './config.js';
+import { connectMongoDB } from './services/mongodb.js';
 
 try {
   if (config.MONGODB_URI) {
-    await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 10_000 });
+    await connectMongoDB();
   }
   app.listen(config.PORT, () => console.log(`AgentLens API listening on port ${config.PORT}`));
 } catch (error) {

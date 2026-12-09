@@ -20,6 +20,8 @@ npm --prefix frontend run dev
 
 Open http://localhost:5173 and select **Check API**. To check the API directly in Postman, send `GET http://localhost:3000/api/health` and expect HTTP 200 with `{"status":"ok"}`. This check can run without external credentials.
 
+With both credentials set in `backend/.env`, run `npm --prefix backend run check:services` to ping MongoDB and send one small Gemini generation request. The command reports each result without printing credentials. Set `GEMINI_MODEL` to override the default model.
+
 ## Verification
 
 ```sh
