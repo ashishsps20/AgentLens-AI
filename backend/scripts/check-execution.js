@@ -8,7 +8,7 @@ import * as models from '../src/models/index.js';
 import { connectMongoDB } from '../src/services/mongodb.js';
 
 const dbName = `agentlens_smoke_${randomUUID().replaceAll('-', '')}`;
-const token = randomBytes(32).toString('hex');
+let cookie;
 let connection;
 let server;
 let step = 'connect disposable database';
@@ -18,7 +18,6 @@ try {
   connection = await connectMongoDB({ dbName });
   assert.equal(connection.name, dbName);
   await Promise.all(Object.values(models).map((model) => model.init()));
-  config.REVIEWER_ACCESS_TOKEN = token;
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const api = `http://127.0.0.1:${server.address().port}/api`;
@@ -27,7 +26,7 @@ try {
     step = `${body ? 'POST' : 'GET'} ${path}`;
     const response = await fetch(api + path, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Origin: new URL(config.FRONTEND_ORIGIN).origin, ...(cookie ? { Cookie: cookie } : {}), 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const json = await response.json();
@@ -35,9 +34,13 @@ try {
       step += ` (HTTP ${response.status}, ${json.error?.code ?? 'unknown'})`;
       throw new Error('Request failed');
     }
+    if (path === '/auth/signup') {
+      cookie = response.headers.getSetCookie().find(value => value.startsWith('agentlens_access=')).split(';')[0];
+    }
     return json.data;
   }
 
+  await send('/auth/signup', { name: 'Smoke account', email: 'smoke@example.test', password: randomBytes(24).toString('hex') });
   await send('/tools', {
     name: 'sample_inventory', description: 'Returns the fictional current inventory count.', type: 'mock',
     parameterSchema: { type: 'object', properties: {} }, mockResponse: { stock: 12 },

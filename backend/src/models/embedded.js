@@ -46,7 +46,8 @@ export const configSnapshotSchema = new Schema({
 }, { ...embedded, minimize: false });
 
 const eventTypes = [
-  'model_request', 'model_response', 'tool_call', 'tool_rejected', 'tool_started', 'tool_result', 'tool_error', 'error',
+  'model_request', 'model_response', 'tool_call', 'tool_rejected', 'tool_started', 'tool_result', 'tool_error',
+  'tool_fallback', 'error',
 ];
 
 function isToolEvent() {

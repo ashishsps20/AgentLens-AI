@@ -80,7 +80,9 @@ const metadata = {
   parameterSchema: parameterSchema(false),
 };
 
-const httpDefinition = z.strictObject({ ...metadata, type: z.literal('http'), httpConfig });
+const httpDefinition = z.strictObject({
+  ...metadata, type: z.literal('http'), httpConfig, fallbackResponse: mockResponse.optional(),
+});
 const mockDefinition = z.strictObject({ ...metadata, type: z.literal('mock'), mockResponse });
 
 function validateHttpMappings(definition, context) {

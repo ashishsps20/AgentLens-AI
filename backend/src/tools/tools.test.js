@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { authenticated, mockActiveSession, userId } from '../testing/auth-fixture.js';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,9 +7,7 @@ import { config } from '../config.js';
 import { Agent, Execution, RegressionRun, ToolDefinition } from '../models/index.js';
 import { getBuiltinTool, resolveTool, toolExists } from './registry.js';
 
-const token = randomBytes(32).toString('hex');
-const previousToken = config.REVIEWER_ACCESS_TOKEN;
-const api = request.agent(app).set('Authorization', `Bearer ${token}`);
+const api = authenticated(request.agent(app));
 const approvedEndpoint = 'https://api.example.com/v1/stores/{storeId}';
 const originalAllowlist = config.HTTP_TOOL_ALLOWED_ENDPOINTS;
 const mockTool = {
@@ -40,7 +38,7 @@ const httpTool = {
 let custom;
 
 beforeEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = token;
+  mockActiveSession();
   config.HTTP_TOOL_ALLOWED_ENDPOINTS = [approvedEndpoint];
   custom = new Map();
   vi.spyOn(ToolDefinition, 'create').mockImplementation(async (definition) => {
@@ -63,7 +61,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = previousToken;
   config.HTTP_TOOL_ALLOWED_ENDPOINTS = originalAllowlist;
   vi.restoreAllMocks();
 });
@@ -77,9 +74,9 @@ describe('tool management API with mocked database operations', () => {
         parameters: mockTool.parameterSchema, version: 1,
       },
     });
-    expect(await resolveTool(mockTool.name)).toEqual({ ...mockTool, version: 1 });
+    expect(await resolveTool(userId, mockTool.name)).toEqual({ ...mockTool, version: 1 });
     await api.post('/api/tools').send({ ...mockTool, name: 'empty_response', mockResponse: null }).expect(201);
-    expect((await resolveTool('empty_response')).mockResponse).toBeNull();
+    expect((await resolveTool(userId, 'empty_response')).mockResponse).toBeNull();
   });
 
   it('registers approved HTTP tools without contacting the endpoint and exposes only metadata', async () => {
@@ -87,9 +84,17 @@ describe('tool management API with mocked database operations', () => {
     const response = await api.post('/api/tools').send(httpTool).expect(201);
     expect(response.body.data).toMatchObject({ name: httpTool.name, type: 'http', version: 1 });
     expect(response.body.data).not.toHaveProperty('httpConfig');
-    expect(await resolveTool(httpTool.name)).toEqual({ ...httpTool, version: 1 });
+    expect(await resolveTool(userId, httpTool.name)).toEqual({ ...httpTool, version: 1 });
     await api.get(`/api/tools/${httpTool.name}`).expect(200, response.body);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('captures fallback data without publishing it in registry metadata', async () => {
+    const fallbackResponse = { stock: 0 };
+    const response = await api.post('/api/tools').send({ ...httpTool, fallbackResponse }).expect(201);
+    expect(response.body.data).toMatchObject({ endpointApproved: true, hasFallback: true });
+    expect(response.body.data).not.toHaveProperty('fallbackResponse');
+    expect(await resolveTool(userId, httpTool.name)).toMatchObject({ fallbackResponse });
   });
 
   it('lists built-ins and custom tools under the existing data envelope and resolves individual tools', async () => {
@@ -102,9 +107,9 @@ describe('tool management API with mocked database operations', () => {
     expect(builtin.body.data.parameters.properties.date.format).toBe('date');
     await api.get('/api/tools/missing_tool').expect(404);
     await api.get('/api/tools/123invalid').expect(400);
-    expect(await toolExists('search_doctors')).toBe(true);
-    expect(await toolExists(mockTool.name)).toBe(true);
-    expect(await toolExists('missing_tool')).toBe(false);
+    expect(await toolExists(userId, 'search_doctors')).toBe(true);
+    expect(await toolExists(userId, mockTool.name)).toBe(true);
+    expect(await toolExists(userId, 'missing_tool')).toBe(false);
   });
 
   it('rejects reserved names, duplicate custom names, and mutation routes', async () => {
@@ -182,7 +187,7 @@ describe('tool management API with mocked database operations', () => {
     await api.post('/api/tools').send(mockTool).expect(201);
     const id = new Types.ObjectId().toHexString();
     const create = vi.spyOn(Agent, 'create').mockImplementation(async (fields) => ({ _id: id, ...fields }));
-    const update = vi.spyOn(Agent, 'findByIdAndUpdate').mockImplementation((_id, { $set }) => ({
+    const update = vi.spyOn(Agent, 'findOneAndUpdate').mockImplementation((_id, { $set }) => ({
       lean: async () => ({ _id: id, ...$set }),
     }));
     const allowedTools = ['search_doctors', mockTool.name];
@@ -207,19 +212,19 @@ describe('tool model and historical snapshots', () => {
 
   function execution(fields = {}) {
     return new Execution({
-      agentId, promptVersionId, source: 'playground', input: 'Look up inventory.',
+      userId, agentId, promptVersionId, source: 'playground', input: 'Look up inventory.',
       configSnapshot: { ...configSnapshot, ...fields },
     });
   }
 
   it('defines a unique name index and validates the custom definition in the model', async () => {
-    expect(ToolDefinition.schema.indexes()).toContainEqual([{ name: 1 }, expect.objectContaining({ unique: true })]);
-    const valid = new ToolDefinition(mockTool);
+    expect(ToolDefinition.schema.indexes()).toContainEqual([{ userId: 1, name: 1 }, expect.objectContaining({ unique: true })]);
+    const valid = new ToolDefinition({ ...mockTool, userId });
     await expect(valid.validate()).resolves.toBeUndefined();
     expect(valid.version).toBe(1);
-    const invalid = new ToolDefinition({ ...mockTool, name: 'search_doctors', httpConfig: httpTool.httpConfig });
+    const invalid = new ToolDefinition({ userId, ...mockTool, name: 'search_doctors', httpConfig: httpTool.httpConfig });
     await expect(invalid.validate()).rejects.toHaveProperty('errors.name');
-    await expect(new ToolDefinition({ ...mockTool, mockResponse: undefined }).validate())
+    await expect(new ToolDefinition({ userId, ...mockTool, mockResponse: undefined }).validate())
       .rejects.toHaveProperty('errors.mockResponse');
   });
 
@@ -235,7 +240,7 @@ describe('tool model and historical snapshots', () => {
     await expect(record.validate()).resolves.toBeUndefined();
     expect(record.toBSON().configSnapshot.toolDefinitions).toEqual(toolDefinitions);
     const run = new RegressionRun({
-      agentId, baselineVersionId: promptVersionId, candidateVersionId: new Types.ObjectId(),
+      userId, agentId, baselineVersionId: promptVersionId, candidateVersionId: new Types.ObjectId(),
       configSnapshot: { ...configSnapshot, toolDefinitions },
       cases: [{
         testCaseId: new Types.ObjectId(),

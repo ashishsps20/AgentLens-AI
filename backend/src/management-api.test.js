@@ -1,14 +1,11 @@
-import { randomBytes } from 'node:crypto';
+import { authenticated, mockActiveSession, token, userId } from './testing/auth-fixture.js';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from './app.js';
-import { config } from './config.js';
 import { Agent, PromptVersion, ToolDefinition } from './models/index.js';
 
-const token = randomBytes(32).toString('hex');
-const previousToken = config.REVIEWER_ACCESS_TOKEN;
-const api = request.agent(app).set('Authorization', `Bearer ${token}`);
+const api = authenticated(request.agent(app));
 const agentsUrl = '/api/agents';
 const unknownId = '000000000000000000000000';
 const agentData = { name: 'Appointment agent', description: 'Finds fictional doctors', allowedTools: ['search_doctors'] };
@@ -25,7 +22,7 @@ function query(value) {
 }
 
 beforeEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = token;
+  mockActiveSession();
   agents = new Map();
   versions = [];
   vi.spyOn(ToolDefinition, 'distinct').mockResolvedValue([]);
@@ -35,7 +32,7 @@ beforeEach(() => {
     agents.set(entry._id, entry);
     return entry;
   });
-  vi.spyOn(Agent, 'findById').mockImplementation((id) => query(agents.get(id) ?? null));
+  vi.spyOn(Agent, 'findOne').mockImplementation(({ _id: id }) => query(agents.get(id) ?? null));
   vi.spyOn(Agent, 'exists').mockImplementation(async ({ _id }) => agents.has(_id) ? { _id } : null);
   vi.spyOn(Agent, 'countDocuments').mockImplementation(async () => agents.size);
   vi.spyOn(Agent, 'find').mockImplementation(() => ({
@@ -46,7 +43,7 @@ beforeEach(() => {
       }),
     }),
   }));
-  vi.spyOn(Agent, 'findByIdAndUpdate').mockImplementation((id, { $set }) => {
+  vi.spyOn(Agent, 'findOneAndUpdate').mockImplementation(({ _id: id }, { $set }) => {
     const previous = agents.get(id);
     if (!previous) return query(null);
     const updated = { ...previous, ...$set };
@@ -72,7 +69,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = previousToken;
   vi.restoreAllMocks();
 });
 
@@ -82,6 +78,12 @@ async function newAgent(fields = agentData) {
 }
 
 describe('agent management API with mocked model operations', () => {
+  it('keeps configured credentials out of saved management records and error messages', async () => {
+    const response = await api.post(agentsUrl).send({ name: 'Workspace agent', description: token }).expect(400);
+    expect(response.body.error.code).toBe('SENSITIVE_INPUT');
+    expect(response.text).not.toContain(token);
+    expect(Agent.create).not.toHaveBeenCalled();
+  });
   it('creates an agent and retrieves and updates its editable fields', async () => {
     const created = await newAgent();
     expect(created).toMatchObject(agentData);
@@ -89,7 +91,7 @@ describe('agent management API with mocked model operations', () => {
     const updated = await api.patch(`${agentsUrl}/${created._id}`)
       .send({ name: 'Updated name', allowedTools: [] }).expect(200);
     expect(updated.body.data).toEqual({ ...created, name: 'Updated name', allowedTools: [] });
-    expect(Agent.findByIdAndUpdate).toHaveBeenCalledWith(created._id,
+    expect(Agent.findOneAndUpdate).toHaveBeenCalledWith({ _id: created._id, userId },
       { $set: { name: 'Updated name', allowedTools: [] } },
       { returnDocument: 'after', runValidators: true });
     expect(PromptVersion.create).not.toHaveBeenCalled();

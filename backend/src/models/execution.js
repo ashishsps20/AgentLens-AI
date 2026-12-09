@@ -5,6 +5,7 @@ import {
 } from './embedded.js';
 
 const executionSchema = new Schema({
+  userId: { ...reference('User'), immutable: true },
   agentId: { ...reference('Agent'), immutable: true },
   promptVersionId: { ...reference('PromptVersion'), immutable: true },
   source: { type: String, required: true, enum: ['playground', 'test', 'regression'], immutable: true },
@@ -72,7 +73,9 @@ executionSchema.pre('bulkWrite', function (operations, options) {
   }
 });
 
-executionSchema.index({ agentId: 1, createdAt: -1 });
+executionSchema.index({ userId: 1, agentId: 1, createdAt: -1 });
 executionSchema.index({ promptVersionId: 1, createdAt: -1 });
+
+executionSchema.index({ userId: 1, createdAt: -1 });
 
 export const Execution = model('Execution', executionSchema);

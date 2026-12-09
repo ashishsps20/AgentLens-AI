@@ -1,7 +1,9 @@
 import { model, Schema } from 'mongoose';
 import { reference } from './embedded.js';
+import { protectDefinition } from './immutable.js';
 
 const promptVersionSchema = new Schema({
+  userId: { ...reference('User'), immutable: true },
   agentId: { ...reference('Agent'), immutable: true },
   version: { type: Number, required: true, min: 1, validate: Number.isSafeInteger, immutable: true },
   systemPrompt: {
@@ -13,23 +15,6 @@ const promptVersionSchema = new Schema({
 
 promptVersionSchema.index({ agentId: 1, version: 1 }, { unique: true });
 
-function rejectEdit() {
-  throw new Error('Prompt versions are immutable. Create a new version.');
-}
-
-promptVersionSchema.pre('save', function () {
-  if (!this.isNew) rejectEdit();
-});
-
-promptVersionSchema.pre(
-  ['updateOne', 'updateMany', 'findOneAndUpdate', 'replaceOne', 'findOneAndReplace'],
-  rejectEdit,
-);
-
-promptVersionSchema.pre('bulkWrite', function (operations) {
-  if (operations.some(({ updateOne, updateMany, replaceOne }) => updateOne || updateMany || replaceOne)) {
-    rejectEdit();
-  }
-});
+protectDefinition(promptVersionSchema, 'Prompt versions are immutable. Create a new version.');
 
 export const PromptVersion = model('PromptVersion', promptVersionSchema);

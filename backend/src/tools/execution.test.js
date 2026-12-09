@@ -133,12 +133,8 @@ describe('internal tool execution', () => {
     expect((await run(mock.name, { limit: 1 }, { signal: AbortSignal.abort() })).error.code).toBe('TOOL_CANCELLED');
   });
 
-  it('keeps HTTP off by default and rejects revoked endpoints before the handler starts', async () => {
-    config.HTTP_TOOL_ENABLED = false;
+  it('rejects unapproved endpoints before the handler starts', async () => {
     const transport = vi.spyOn(http, 'executeHttpRequest');
-    const disabled = await run(external.name, { limit: 1 });
-    expect(disabled).toMatchObject({ status: 'rejected', error: { code: 'HTTP_TOOL_DISABLED' } });
-    config.HTTP_TOOL_ENABLED = true;
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [];
     const revoked = await run(external.name, { limit: 1 });
     expect(revoked).toMatchObject({ status: 'rejected', error: { code: 'HTTP_ENDPOINT_NOT_ALLOWED' } });
@@ -147,7 +143,6 @@ describe('internal tool execution', () => {
   });
 
   it('routes approved HTTP calls through the transport and correlates successful events', async () => {
-    config.HTTP_TOOL_ENABLED = true;
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [external.httpConfig.endpoint];
     const transport = vi.spyOn(http, 'executeHttpRequest').mockResolvedValue({ count: 1 });
     const outcome = await run(external.name, { limit: 1 });
@@ -159,7 +154,6 @@ describe('internal tool execution', () => {
   });
 
   it('passes an HTTP timeout signal and records expiry as a handler failure', async () => {
-    config.HTTP_TOOL_ENABLED = true;
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [external.httpConfig.endpoint];
     config.HTTP_TOOL_TIMEOUT_MS = 10;
     vi.spyOn(http, 'executeHttpRequest').mockImplementation(async (_url, { signal }) => {
@@ -170,5 +164,33 @@ describe('internal tool execution', () => {
     const outcome = await run(external.name, { limit: 1 });
     expect(outcome).toMatchObject({ status: 'failed', error: { code: 'TOOL_TIMEOUT' } });
     expect(outcome.events.map(({ type }) => type)).toEqual(['tool_started', 'tool_error']);
+  });
+
+  it.each(['TOOL_TIMEOUT', 'TOOL_RESULT_TOO_LARGE', 'HTTP_EXTERNAL_FAILURE', 'HTTP_INVALID_RESPONSE'])(
+    'uses the configured fallback after %s and preserves the live failure',
+    async (code) => {
+      config.HTTP_TOOL_ALLOWED_ENDPOINTS = [external.httpConfig.endpoint];
+      vi.spyOn(http, 'executeHttpRequest').mockRejectedValue(new ToolExecutionError(code, 'Upstream failure.'));
+      const toolDefinitions = [{ ...external, fallbackResponse: { count: 0 } }];
+      const outcome = await run(external.name, { limit: 1 }, { toolDefinitions });
+      expect(outcome).toMatchObject({ status: 'failed', error: { code }, fallback: { count: 0 } });
+      expect(outcome.events.map(event => [event.type, event.toolCallId])).toEqual([
+        ['tool_started', 'call-42'], ['tool_error', 'call-42'], ['tool_fallback', 'call-42'],
+      ]);
+      expect(outcome.events[1].data.latencyMs).toBeGreaterThanOrEqual(0);
+    }
+  );
+
+  it('skips fallback when it exceeds the active limit or when the destination is blocked', async () => {
+    config.HTTP_TOOL_ALLOWED_ENDPOINTS = [external.httpConfig.endpoint];
+    config.TOOL_MAX_RESULT_BYTES = 8;
+    const transport = vi.spyOn(http, 'executeHttpRequest')
+      .mockRejectedValueOnce(new ToolExecutionError('HTTP_EXTERNAL_FAILURE', 'Upstream failure.'))
+      .mockRejectedValueOnce(new ToolExecutionError('HTTP_ENDPOINT_NOT_ALLOWED', 'Blocked.'));
+    const largeFallback = [{ ...external, fallbackResponse: { count: 12345 } }];
+    const shortFallback = [{ ...external, fallbackResponse: null }];
+    expect(await run(external.name, { limit: 1 }, { toolDefinitions: largeFallback })).not.toHaveProperty('fallback');
+    expect(await run(external.name, { limit: 1 }, { toolDefinitions: shortFallback })).not.toHaveProperty('fallback');
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 });

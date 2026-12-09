@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { authenticated, mockActiveSession, userId } from '../testing/auth-fixture.js';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,10 +16,9 @@ const otherAgentId = id();
 const promptVersionId = id();
 const url = `/api/agents/${agentId}/executions`;
 const body = { promptVersionId, input: '  A fictional lookup.  ' };
-const token = randomBytes(32).toString('hex');
-const api = request.agent(app).set('Authorization', `Bearer ${token}`);
+const api = authenticated(request.agent(app));
 const initialConfig = { ...config };
-const input = { ...body, agentId, source: 'regression' };
+const input = { userId, ...body, agentId, source: 'regression' };
 
 let agents;
 let saved;
@@ -38,7 +37,7 @@ function finalTurn() {
 }
 
 beforeEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = token;
+  mockActiveSession();
   config.EXECUTION_MODEL_REQUESTS_PER_HOUR = 60;
   config.EXECUTION_CONCURRENCY = 2;
   agents = new Map([
@@ -48,7 +47,7 @@ beforeEach(() => {
   saved = new Map();
   transitions = [];
   model = vi.spyOn(gemini, 'generateGeminiTurn').mockResolvedValue(finalTurn());
-  vi.spyOn(Agent, 'findById').mockImplementation((identifier) => query(agents.get(identifier) ?? null));
+  vi.spyOn(Agent, 'findOne').mockImplementation(({ _id: identifier }) => query(agents.get(identifier) ?? null));
   vi.spyOn(PromptVersion, 'findOne').mockImplementation(({ _id, agentId: owner }) => query(
     _id === promptVersionId && owner === agentId ? { _id, agentId, systemPrompt: 'Use fictional tools.' } : null,
   ));
@@ -74,14 +73,12 @@ afterEach(() => {
 describe('agent execution APIs with mocked model and persistence', () => {
   it('protects execution and existing management routes before any database or model operation', async () => {
     const anonymous = request(app);
-    await anonymous.post(url).send(body).expect(401);
+    await anonymous.post(url).set('Origin', new URL(config.FRONTEND_ORIGIN).origin).send(body).expect(401);
     await anonymous.get('/api/agents').expect(401);
     await anonymous.get('/api/tools').expect(401);
-    await anonymous.get(url).set('Authorization', `Bearer ${randomBytes(32).toString('hex')}`).expect(401);
-    config.REVIEWER_ACCESS_TOKEN = undefined;
-    await anonymous.get(url).expect(503);
+    await anonymous.get(url).set('Cookie', 'agentlens_access=invalid').expect(401);
     await anonymous.get('/api/health').expect(200);
-    expect(Agent.findById).not.toHaveBeenCalled();
+    expect(Agent.findOne).not.toHaveBeenCalled();
     expect(Execution.prototype.save).not.toHaveBeenCalled();
     expect(model).not.toHaveBeenCalled();
   });
@@ -178,7 +175,7 @@ describe('agent execution APIs with mocked model and persistence', () => {
     await api.get(`${url}?page=2&limit=1`).expect(200, {
       data: [second], pagination: { page: 2, limit: 1, total: 2, totalPages: 2 },
     });
-    expect(Execution.find).toHaveBeenCalledExactlyOnceWith({ agentId });
+    expect(Execution.find).toHaveBeenCalledExactlyOnceWith({ userId, agentId });
     expect(projection).toHaveBeenCalledWith('-trace -configSnapshot -input -finalResponse -testSnapshot -assessment.details');
     expect(sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
     await api.get(`${url}?limit=101`).expect(400);
@@ -195,13 +192,13 @@ describe('agent execution APIs with mocked model and persistence', () => {
       expect(response.status).toBe(400);
     }
     expect(limited?.body.error.code).toBe('EXECUTION_RATE_LIMITED');
-    expect(Agent.findById).not.toHaveBeenCalled();
+    expect(Agent.findOne).not.toHaveBeenCalled();
     expect(model).not.toHaveBeenCalled();
   });
 });
 
 describe('resource protection at the execution service boundary', () => {
-  it('limits concurrent runs across agents and releases slots after completion', async () => {
+  it.each([false, true])('retains the execution slot until the provider settles (client cancelled: %s)', async (cancelled) => {
     config.EXECUTION_CONCURRENCY = 1;
     const limiter = createExecutionLimiter();
     let unblock;
@@ -211,15 +208,20 @@ describe('resource protection at the execution service boundary', () => {
       entered();
       return new Promise((resolve) => { unblock = resolve; });
     });
-    const active = createExecution(input, { limiter });
+    const controller = new AbortController();
+    const active = createExecution({ ...input, signal: controller.signal }, { limiter });
     await started;
     try {
+      // An SDK promise may still be settling after the client disconnects.
+      if (cancelled) controller.abort();
       await expect(createExecution({ ...input, agentId: otherAgentId }, { limiter })).rejects
         .toMatchObject({ status: 429, code: 'EXECUTION_CONCURRENCY_LIMIT' });
       expect(model).toHaveBeenCalledOnce();
     } finally {
       unblock(finalTurn());
-      await active;
+      const result = await active;
+      if (cancelled) expect(result.error.code).toBe('EXECUTION_CANCELLED');
+      else expect(result.status).toBe('succeeded');
     }
     expect((await createExecution(input, { limiter })).status).toBe('succeeded');
   });

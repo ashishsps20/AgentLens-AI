@@ -37,7 +37,7 @@ afterEach(() => Object.assign(config, previousConfig));
 
 describe('Gemini declarations and request configuration', () => {
   it('uses the original built-in and mock schemas and only sends public declaration fields', () => {
-    config.HTTP_TOOL_ENABLED = false;
+    config.HTTP_TOOL_ALLOWED_ENDPOINTS = [];
     const declarations = geminiFunctionDeclarations([search, mock, http], [search.name, mock.name, http.name]);
     expect(declarations).toEqual([search, mock].map(({ name, description, parameterSchema }) => ({
       name, description, parametersJsonSchema: parameterSchema,
@@ -46,17 +46,15 @@ describe('Gemini declarations and request configuration', () => {
     expect(declarations[1].parametersJsonSchema).toBe(mock.parameterSchema);
   });
 
-  it('excludes unauthorized, disabled, revoked and local HTTP tools', () => {
+  it('excludes unauthorized, revoked and local HTTP tools', () => {
     const local = { ...http, name: 'local', httpConfig: { ...http.httpConfig, endpoint: 'https://api.localhost/items/{id}' } };
-    config.HTTP_TOOL_ENABLED = true;
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [http.httpConfig.endpoint, local.httpConfig.endpoint];
     expect(geminiFunctionDeclarations([search, mock, http, local], [http.name, local.name]))
       .toEqual([{ name: http.name, description: http.description, parametersJsonSchema: http.parameterSchema }]);
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [];
     expect(geminiFunctionDeclarations([http], [http.name])).toEqual([]);
     config.HTTP_TOOL_ALLOWED_ENDPOINTS = [http.httpConfig.endpoint];
-    config.HTTP_TOOL_ENABLED = false;
-    expect(geminiFunctionDeclarations([http], [http.name])).toEqual([]);
+    expect(geminiFunctionDeclarations([http], [])).toEqual([]);
   });
 
   it('omits Gemini tool configuration for an agent with no eligible tools', async () => {

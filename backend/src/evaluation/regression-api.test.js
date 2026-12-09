@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { authenticated, mockActiveSession, origin, userId } from '../testing/auth-fixture.js';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,8 @@ import { Agent, Execution, PromptVersion, RegressionRun, TestCase, ToolDefinitio
 import { readGeminiTurn } from '../services/gemini-functions.js';
 import * as gemini from '../services/gemini.js';
 import { createRegression } from '../services/regression.service.js';
+import * as http from '../tools/http-executor.js';
+import { ToolExecutionError } from '../tools/execution-error.js';
 import { createRegressionBody } from '../validators/regression.validator.js';
 
 const id = () => new Types.ObjectId().toHexString();
@@ -19,8 +21,7 @@ const otherVersion = id();
 const testA = id();
 const testB = id();
 const otherTest = id();
-const token = randomBytes(32).toString('hex');
-const auth = request.agent(app).set('Authorization', `Bearer ${token}`);
+const auth = authenticated(request.agent(app));
 const url = `/api/agents/${agentId}/regressions`;
 const body = { baselineVersionId, candidateVersionId, testCaseIds: [testA, testB] };
 const initialConfig = { ...config };
@@ -45,15 +46,16 @@ function turn(parts) {
 const finalTurn = () => turn([{ text: 'Finished.' }]);
 
 beforeEach(() => {
+  mockActiveSession();
   Object.assign(config, {
-    REVIEWER_ACCESS_TOKEN: token, REGRESSION_MAX_CASES: 3, REGRESSION_TIMEOUT_MS: 90_000,
+    REGRESSION_MAX_CASES: 3, REGRESSION_TIMEOUT_MS: 90_000,
     EXECUTION_MODEL_REQUESTS_PER_HOUR: 60, EXECUTION_CONCURRENCY: 2,
   });
   agent = { _id: agentId, allowedTools: [toolName] };
   const versions = [
-    { _id: baselineVersionId, agentId, systemPrompt: 'baseline' },
-    { _id: candidateVersionId, agentId, systemPrompt: 'candidate' },
-    { _id: otherVersion, agentId: otherAgent, systemPrompt: 'other' },
+    { _id: baselineVersionId, agentId, userId, systemPrompt: 'baseline' },
+    { _id: candidateVersionId, agentId, userId, systemPrompt: 'candidate' },
+    { _id: otherVersion, agentId: otherAgent, userId, systemPrompt: 'other' },
   ];
   fixtures = [
     { _id: testA, agentId, name: 'First case', input: 'Case A', assertions: structuredClone(assertFee) },
@@ -63,7 +65,7 @@ beforeEach(() => {
   regressions = new Map();
   executions = new Map();
   saves = [];
-  vi.spyOn(Agent, 'findById').mockImplementation((value) => lean(
+  vi.spyOn(Agent, 'findOne').mockImplementation(({ _id: value }) => lean(
     value === agentId ? agent : value === otherAgent ? { _id: otherAgent, allowedTools: [] } : null,
   ));
   vi.spyOn(PromptVersion, 'find').mockImplementation(({ agentId: owner, _id }) => lean(
@@ -112,7 +114,7 @@ afterEach(() => {
 });
 
 function run(overrides = {}) {
-  return createRegression({ agentId, ...body, ...overrides });
+  return createRegression({ userId, agentId, ...body, ...overrides });
 }
 
 describe('regression API with simulated Gemini and persistence', () => {
@@ -149,7 +151,7 @@ describe('regression API with simulated Gemini and persistence', () => {
     expect(provider.mock.calls.filter(([options]) => options.contents.length === 1)
       .map(([options]) => [options.systemPrompt, options.contents[0].parts[0].text]))
       .toEqual([['baseline', 'Case A'], ['candidate', 'Case A'], ['baseline', 'Case B'], ['candidate', 'Case B']]);
-    expect(Agent.findById).toHaveBeenCalledOnce();
+    expect(Agent.findOne).toHaveBeenCalledOnce();
     expect(PromptVersion.find).toHaveBeenCalledOnce();
     expect(TestCase.find).toHaveBeenCalledOnce();
     expect(PromptVersion.findOne).not.toHaveBeenCalled();
@@ -181,8 +183,8 @@ describe('regression API with simulated Gemini and persistence', () => {
   });
 
   it('rejects anonymous and invalid requests and requires all selected resources to belong to the agent', async () => {
-    await request(app).post(url).send(body).expect(401);
-    expect(Agent.findById).not.toHaveBeenCalled();
+    await request(app).post(url).set('Origin', origin).send(body).expect(401);
+    expect(Agent.findOne).not.toHaveBeenCalled();
     await auth.post(url).send({ ...body, summary: {} }).expect(400);
     await auth.post(url).send({ ...body, candidateVersionId: otherVersion }).expect(404);
     await auth.post(url).send({ ...body, testCaseIds: [testA, otherTest] }).expect(404);
@@ -217,17 +219,47 @@ describe('regression API with simulated Gemini and persistence', () => {
 });
 
 describe('regression service limits and partial persistence', () => {
-  it('rejects configured HTTP tools and missing definitions before creating any executions', async () => {
+  it('rejects missing definitions and unapproved HTTP endpoints before creating executions', async () => {
     agent.allowedTools = ['external'];
+    config.HTTP_TOOL_ALLOWED_ENDPOINTS = [];
     await expect(run()).rejects.toMatchObject({ status: 409, code: 'EXECUTION_TOOL_NOT_FOUND' });
     ToolDefinition.findOne.mockReturnValue(lean({
       name: 'external', type: 'http', version: 1, description: 'Approved service.',
       parameterSchema: { type: 'object', properties: {} },
       httpConfig: { method: 'GET', endpoint: 'https://api.example.com/items', path: {}, query: {} },
     }));
-    await expect(run()).rejects.toMatchObject({ status: 409, code: 'REGRESSION_HTTP_UNSUPPORTED' });
+    await expect(run()).rejects.toMatchObject({ status: 409, code: 'REGRESSION_HTTP_ENDPOINT_NOT_APPROVED' });
     expect(provider).not.toHaveBeenCalled();
     expect(regressions.size).toBe(0);
+  });
+
+  it('compares both versions with the same approved HTTP definition and preserves separate call outcomes', async () => {
+    const endpoint = 'https://api.example.com/items';
+    const fallbackResponse = { stock: null };
+    config.HTTP_TOOL_ALLOWED_ENDPOINTS = [endpoint];
+    agent.allowedTools = ['external'];
+    fixtures[0].assertions = [{ type: 'tool_executed', toolName: 'external' }];
+    ToolDefinition.findOne.mockReturnValue(lean({
+      name: 'external', type: 'http', version: 1, description: 'Approved inventory.',
+      parameterSchema: { type: 'object', properties: {} },
+      httpConfig: { method: 'GET', endpoint, path: {}, query: {} }, fallbackResponse,
+    }));
+    const transport = vi.spyOn(http, 'executeHttpRequest').mockResolvedValueOnce({ stock: 3 })
+      .mockRejectedValueOnce(new ToolExecutionError('TOOL_TIMEOUT', 'Tool execution timed out.'));
+    provider.mockImplementation(async ({ contents }) => contents.length === 1
+      ? turn([{ functionCall: { name: 'external', args: {} } }]) : finalTurn());
+
+    const data = await run({ testCaseIds: [testA] });
+    expect(data.status).toBe('completed');
+    const { baselineExecutionId, candidateExecutionId, outcome } = data.cases[0];
+    const baseline = executions.get(String(baselineExecutionId));
+    const candidate = executions.get(String(candidateExecutionId));
+    expect(outcome).toBe('unchanged_passed');
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(baseline.configSnapshot).toEqual(candidate.configSnapshot);
+    expect(baseline.trace.find(event => event.type === 'tool_result')?.data.result).toEqual({ stock: 3 });
+    expect(candidate.trace.find(event => event.type === 'tool_fallback')?.data.result).toEqual(fallbackResponse);
+    expect(candidate.metrics.successfulTools).toBe(0);
   });
 
   it('completes a pair with terminal provider errors as inconclusive and continues to the next case', async () => {
@@ -284,6 +316,17 @@ describe('regression service limits and partial persistence', () => {
       cases: [{ baselineAssessment: { status: 'error' }, outcome: 'inconclusive' }, { outcome: 'inconclusive' }],
     });
     expect(provider).toHaveBeenCalledOnce();
+  });
+
+  it('retains both execution links when cancellation arrives during the final candidate', async () => {
+    const controller = new AbortController();
+    provider.mockResolvedValueOnce(finalTurn()).mockImplementationOnce(async () => {
+      controller.abort();
+      return finalTurn();
+    });
+    const result = await run({ testCaseIds: [testA], signal: controller.signal });
+    expect(result).toMatchObject({ status: 'failed', error: { code: 'REGRESSION_CANCELLED' },
+      cases: [{ baselineExecutionId: expect.anything(), candidateExecutionId: expect.anything(), outcome: 'inconclusive' }] });
   });
 
   it('checks the minimum batch budget at admission and stops on exhaustion between comparisons', async () => {

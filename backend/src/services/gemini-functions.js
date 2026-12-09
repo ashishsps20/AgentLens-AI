@@ -20,7 +20,7 @@ export function geminiFunctionDeclarations(toolDefinitions, allowedTools) {
   return toolDefinitions.filter(({ name, type, httpConfig }) => {
     if (!allowed.has(name)) return false;
     if (type === 'builtin') return builtinHandlers.has(name);
-    if (type === 'http') return config.HTTP_TOOL_ENABLED && isApprovedHttpEndpoint(httpConfig, config.HTTP_TOOL_ALLOWED_ENDPOINTS);
+    if (type === 'http') return isApprovedHttpEndpoint(httpConfig, config.HTTP_TOOL_ALLOWED_ENDPOINTS);
     return type === 'mock';
   }).map(({ name, description, parameterSchema }) => ({
     name,
@@ -102,7 +102,12 @@ export function continueGeminiConversation(contents, turn, outcomes) {
     }
     const response = outcome.status === 'succeeded'
       ? { output: outcome.result }
-      : { error: { code: outcome.error.code, message: outcome.error.message } };
+      : { error: { code: outcome.error.code, message: outcome.error.message },
+        ...(Object.hasOwn(outcome, 'fallback') ? {
+          fallback: { source: 'configured_fallback', simulated: true, output: outcome.fallback,
+            message: 'The live call failed. If you use the fallback data, disclose that it is configured and unverified.' },
+        } : {}),
+      };
     return {
       functionResponse: {
         name: call.name,

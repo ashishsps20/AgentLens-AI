@@ -1,4 +1,4 @@
-import { config } from '../config.js';
+import { config, serverCredentials } from '../config.js';
 import { assessmentError, evaluateExecution } from '../evaluation/evaluator.js';
 import { executionLimiter } from '../execution/limits.js';
 import { runAgent } from '../execution/runner.js';
@@ -14,7 +14,7 @@ function invalidToolConfiguration() {
   return new ApiError(409, 'EXECUTION_CONFIGURATION_INVALID', 'One or more tool definitions or execution settings are invalid.');
 }
 
-export async function resolveExecutionConfig(agent, resolvedConfig) {
+export async function resolveExecutionConfig(userId, agent, resolvedConfig) {
   const settings = {
     model: config.GEMINI_MODEL,
     maxRounds: config.EXECUTION_MAX_ROUNDS,
@@ -39,7 +39,7 @@ export async function resolveExecutionConfig(agent, resolvedConfig) {
   }
   const allowedTools = agent.allowedTools;
   if (!Array.isArray(allowedTools) || allowedTools.length > maxAgentTools) throw invalidToolConfiguration();
-  const toolDefinitions = await Promise.all(allowedTools.map(resolveTool));
+  const toolDefinitions = await Promise.all(allowedTools.map(name => resolveTool(userId, name)));
   if (toolDefinitions.some((definition) => !definition)) {
     throw new ApiError(409, 'EXECUTION_TOOL_NOT_FOUND', 'An agent tool is missing from the registry.');
   }
@@ -52,9 +52,9 @@ function persistenceError(record) {
 }
 
 export async function createExecution({
-  agentId, promptVersionId, input, source, signal, deadlineAt, resolvedConfig, resolvedPromptVersion, testContext,
+  userId, agentId, promptVersionId, input, source, signal, deadlineAt, resolvedConfig, resolvedPromptVersion, testContext,
 }, { limiter = executionLimiter, runner = runAgent } = {}) {
-  const credentials = [config.REVIEWER_ACCESS_TOKEN, config.GEMINI_API_KEY, config.MONGODB_URI].filter(Boolean);
+  const credentials = serverCredentials();
   if (typeof input !== 'string' || !input.trim() || input.length > config.EXECUTION_MAX_INPUT_CHARS
       || containsCredential(input, credentials)) {
     throw new ApiError(400, 'INVALID_EXECUTION_INPUT', 'Execution input is invalid or contains server credentials.');
@@ -69,18 +69,18 @@ export async function createExecution({
   const release = limiter.acquire();
   const startedAt = Date.now();
   try {
-    const agent = resolvedPromptVersion && resolvedConfig ? undefined : await getAgent(agentId);
-    const version = resolvedPromptVersion ?? await PromptVersion.findOne({ _id: promptVersionId, agentId }).lean();
+    const agent = resolvedPromptVersion && resolvedConfig ? undefined : await getAgent(userId, agentId);
+    const version = resolvedPromptVersion ?? await PromptVersion.findOne({ _id: promptVersionId, userId, agentId }).lean();
     if (!version) throw new ApiError(404, 'VERSION_NOT_FOUND', 'Prompt version not found.');
-    if (resolvedPromptVersion && (String(version._id) !== promptVersionId || String(version.agentId) !== agentId)) {
+    if (resolvedPromptVersion && (String(version._id) !== promptVersionId || String(version.agentId) !== agentId || String(version.userId) !== String(userId))) {
       throw new ApiError(404, 'VERSION_NOT_FOUND', 'Prompt version not found.');
     }
-    const snapshot = await resolveExecutionConfig(agent, resolvedConfig);
+    const snapshot = await resolveExecutionConfig(userId, agent, resolvedConfig);
     if (snapshotContainsSensitiveData(snapshot, credentials) || containsCredential(version.systemPrompt, credentials)) {
       throw invalidToolConfiguration();
     }
     const record = new Execution({
-      agentId, promptVersionId, source, input, configSnapshot: snapshot,
+      userId, agentId, promptVersionId, source, input, configSnapshot: snapshot,
       ...(testContext ? {
         testCaseId: testContext.testCaseId, testSnapshot: testContext.testSnapshot,
         assessment: { status: 'not_evaluated' },
@@ -139,9 +139,9 @@ export async function createExecution({
   }
 }
 
-export async function listExecutions(agentId, { page, limit }) {
-  await getAgent(agentId);
-  const filter = { agentId };
+export async function listExecutions(userId, agentId, { page, limit }) {
+  await getAgent(userId, agentId);
+  const filter = { userId, agentId };
   const [data, total] = await Promise.all([
     Execution.find(filter).select('-trace -configSnapshot -input -finalResponse -testSnapshot -assessment.details')
       .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
@@ -150,9 +150,9 @@ export async function listExecutions(agentId, { page, limit }) {
   return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
-export async function getExecution(agentId, executionId) {
-  await getAgent(agentId);
-  const execution = await Execution.findOne({ _id: executionId, agentId }).lean();
+export async function getExecution(userId, agentId, executionId) {
+  await getAgent(userId, agentId);
+  const execution = await Execution.findOne({ _id: executionId, userId, agentId }).lean();
   if (!execution) throw new ApiError(404, 'EXECUTION_NOT_FOUND', 'Execution not found.');
   return execution;
 }

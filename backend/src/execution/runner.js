@@ -2,7 +2,7 @@ import { continueGeminiConversation } from '../services/gemini-functions.js';
 import { generateGeminiTurn } from '../services/gemini.js';
 import { executeTool } from '../services/tool-execution.service.js';
 import { createMetricsCollector } from './metrics.js';
-import { containsCredential, createTraceCollector } from './trace.js';
+import { containsCredential, createTraceCollector, jsonContainsCredential } from './trace.js';
 
 const modelLimit = { code: 'MAX_MODEL_REQUESTS', message: 'The execution reached its model request limit.' };
 const toolLimit = { code: 'MAX_TOOL_CALLS', message: 'The execution reached its attempted tool call limit.' };
@@ -71,6 +71,8 @@ export async function runAgent({
         const { name: toolName, toolCallId } = call;
         trace.add({ type: 'tool_call', toolName, toolCallId, data: { request, arguments: call.args } });
         terminalError ??= interruption()
+          ?? (jsonContainsCredential([toolName, call.args, turn.text], credentials)
+            ? { code: 'EXECUTION_UNSAFE_RESPONSE', message: 'The response contained a server credential.' } : undefined)
           ?? (round === maxRounds ? modelLimit : undefined)
           ?? (attempted > maxToolCalls ? toolLimit : undefined);
         if (terminalError) {
@@ -79,12 +81,14 @@ export async function runAgent({
           continue;
         }
 
-        const outcome = await toolExecutor(call, { allowedTools, toolDefinitions, deadlineAt, signal: runSignal });
+        const outcome = await toolExecutor(call, { allowedTools, toolDefinitions, deadlineAt, signal: runSignal, credentials });
         metrics.recordToolOutcome(outcome.status);
         for (const event of outcome.events) {
           trace.add({
             ...event,
-            data: { ...event.data, ...(event.type === 'tool_started' ? {} : { latencyMs: outcome.elapsedMs }) },
+            data: ['tool_result', 'tool_error', 'tool_rejected'].includes(event.type)
+              ? { latencyMs: outcome.elapsedMs, ...event.data }
+              : event.data,
           });
         }
         outcomes.push(outcome);

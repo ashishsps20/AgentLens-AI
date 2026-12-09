@@ -1,4 +1,4 @@
-import { config } from '../config.js';
+import { config, serverCredentials } from '../config.js';
 import { summarizeRegression } from '../evaluation/regression-comparison.js';
 import { executionLimiter } from '../execution/limits.js';
 import { containsCredential, snapshotContainsSensitiveData } from '../execution/trace.js';
@@ -11,6 +11,7 @@ import { getAgent } from './agent.service.js';
 import { resolveExecutionConfig } from './execution.service.js';
 import { captureTestSnapshot } from './test-case.service.js';
 import { executeTestSnapshot } from './test-execution.service.js';
+import { isApprovedHttpEndpoint } from '../tools/http-executor.js';
 
 let batchActive = false;
 
@@ -22,11 +23,11 @@ function makeReport(record, detailed = true) {
     : { ...fields, summary };
 }
 
-async function loadSelection(agentId, { baselineVersionId, candidateVersionId, testCaseIds }) {
-  const agent = await getAgent(agentId);
+async function loadSelection(userId, agentId, { baselineVersionId, candidateVersionId, testCaseIds }) {
+  const agent = await getAgent(userId, agentId);
   const [versions, tests] = await Promise.all([
-    PromptVersion.find({ agentId, _id: { $in: [baselineVersionId, candidateVersionId] } }).lean(),
-    TestCase.find({ agentId, _id: { $in: testCaseIds } }).lean(),
+    PromptVersion.find({ userId, agentId, _id: { $in: [baselineVersionId, candidateVersionId] } }).lean(),
+    TestCase.find({ userId, agentId, _id: { $in: testCaseIds } }).lean(),
   ]);
   const versionsById = new Map(versions.map((version) => [String(version._id), version]));
   const baseline = versionsById.get(baselineVersionId);
@@ -36,13 +37,14 @@ async function loadSelection(agentId, { baselineVersionId, candidateVersionId, t
   if (testCaseIds.some((id) => !testsById.has(id))) {
     throw new ApiError(404, 'TEST_CASE_NOT_FOUND', 'One or more test cases were not found for this agent.');
   }
-  const snapshot = await resolveExecutionConfig(agent);
-  if (snapshot.toolDefinitions.some(({ type }) => type === 'http')) {
-    throw new ApiError(409, 'REGRESSION_HTTP_UNSUPPORTED', 'Regressions require built-in or mock tools.');
+  const snapshot = await resolveExecutionConfig(userId, agent);
+  if (snapshot.toolDefinitions.some(({ type, httpConfig }) => type === 'http'
+      && !isApprovedHttpEndpoint(httpConfig, config.HTTP_TOOL_ALLOWED_ENDPOINTS))) {
+    throw new ApiError(409, 'REGRESSION_HTTP_ENDPOINT_NOT_APPROVED', 'An assigned HTTP tool requires endpoint approval before comparison.');
   }
 
   const cases = testCaseIds.map((testCaseId) => ({ testCaseId, testSnapshot: captureTestSnapshot(testsById.get(testCaseId)) }));
-  const credentials = [config.REVIEWER_ACCESS_TOKEN, config.GEMINI_API_KEY, config.MONGODB_URI].filter(Boolean);
+  const credentials = serverCredentials();
   if (snapshotContainsSensitiveData(snapshot, credentials)
       || [baseline, candidate].some(({ systemPrompt }) => containsCredential(systemPrompt, credentials))
       || cases.some(({ testSnapshot }) => typeof testSnapshot.input !== 'string' || !testSnapshot.input.trim()
@@ -61,7 +63,7 @@ async function saveRun(record) {
   }
 }
 
-export async function createRegression({ agentId, baselineVersionId, candidateVersionId, testCaseIds, signal }) {
+export async function createRegression({ userId, agentId, baselineVersionId, candidateVersionId, testCaseIds, signal }) {
   if (baselineVersionId === candidateVersionId || !Array.isArray(testCaseIds)
       || testCaseIds.length < 1 || testCaseIds.length > config.REGRESSION_MAX_CASES
       || new Set(testCaseIds).size !== testCaseIds.length) {
@@ -80,12 +82,12 @@ export async function createRegression({ agentId, baselineVersionId, candidateVe
   }
 
   try {
-    const { versions, cases, snapshot } = await loadSelection(agentId, { baselineVersionId, candidateVersionId, testCaseIds });
+    const { versions, cases, snapshot } = await loadSelection(userId, agentId, { baselineVersionId, candidateVersionId, testCaseIds });
     checkDeadline();
     executionLimiter.assertCanStart(2 * cases.length);
 
     const record = new RegressionRun({
-      agentId, baselineVersionId, candidateVersionId, configSnapshot: snapshot, cases,
+      userId, agentId, baselineVersionId, candidateVersionId, configSnapshot: snapshot, cases,
     });
     try {
       await record.validate();
@@ -110,7 +112,7 @@ export async function createRegression({ agentId, baselineVersionId, candidateVe
           executionLimiter.assertCanStart(side === 'baseline' ? 2 : 1);
           const version = versions[side];
           const result = await executeTestSnapshot({
-            agentId, testCaseId: entry.testCaseId, testSnapshot, source: 'regression',
+            userId, agentId, testCaseId: entry.testCaseId, testSnapshot, source: 'regression',
             promptVersionId: String(version._id), resolvedPromptVersion: version,
             resolvedConfig, signal: runSignal, deadlineAt,
           });
@@ -124,6 +126,7 @@ export async function createRegression({ agentId, baselineVersionId, candidateVe
           await saveRun(record);
         }
       }
+      checkDeadline();
       record.set({ status: 'completed', completedAt: new Date() });
       await saveRun(record);
     } catch (error) {
@@ -143,9 +146,9 @@ export async function createRegression({ agentId, baselineVersionId, candidateVe
   }
 }
 
-export async function listRegressions(agentId, { page, limit }) {
-  await getAgent(agentId);
-  const filter = { agentId };
+export async function listRegressions(userId, agentId, { page, limit }) {
+  await getAgent(userId, agentId);
+  const filter = { userId, agentId };
   const [records, total] = await Promise.all([
     RegressionRun.find(filter).select('-configSnapshot -cases.testSnapshot -cases.baselineAssessment.details -cases.candidateAssessment.details')
       .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
@@ -154,9 +157,9 @@ export async function listRegressions(agentId, { page, limit }) {
   return { data: records.map((record) => makeReport(record, false)), pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
-export async function getRegression(agentId, regressionId) {
-  await getAgent(agentId);
-  const record = await RegressionRun.findOne({ _id: regressionId, agentId }).lean();
+export async function getRegression(userId, agentId, regressionId) {
+  await getAgent(userId, agentId);
+  const record = await RegressionRun.findOne({ _id: regressionId, userId, agentId }).lean();
   if (!record) throw new ApiError(404, 'REGRESSION_NOT_FOUND', 'Regression not found.');
   return makeReport(record);
 }

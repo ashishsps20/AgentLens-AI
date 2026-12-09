@@ -1,4 +1,4 @@
-﻿# AgentLens AI
+# AgentLens AI
 
 ## Local setup
 
@@ -22,7 +22,41 @@ Open http://localhost:5173 and select **Check API**. To check the API directly i
 
 With both credentials set in `backend/.env`, run `npm --prefix backend run check:services` to ping MongoDB and send one small Gemini generation request. The command reports each result without printing credentials. Set `GEMINI_MODEL` to override the default model.
 
+## Frontend workspace
+
+### Pages and API integration
+
+Open the Vite app and choose **Create an account**, or sign in with your email and password. The backend sets HttpOnly cookies. The frontend restores the session when you reload and offers **Log out** in the navbar profile. Credentials stay out of browser storage. Each account sees its own agents, prompt versions, custom tools, test cases, executions, regressions, and dashboard metrics. Built-in tools are available to every account.
+
+| Page | Workflow and API |
+| --- | --- |
+| Overview `/` | Reads `GET /api/workspace?view=overview` for complete agent, tool and execution totals, saved pass/fail counts, seven UTC days of activity, and recent records. Evaluation pass rate uses only passed and failed assessments. An empty denominator displays “Unavailable.” |
+| Agents `/agents` | Searches the agent directory across server pages. Create and edit forms read the unified tool registry and submit to the agents collection or individual agent. |
+| Agent details `/agents/:agentId` | Reads configuration and immutable version history. Select a saved prompt as a starting point to see the original next to the editable draft. Saving posts a new version. |
+| Tools `/tools`, `/tools/new` | Lists public registry metadata. The registration form builds the parameter schema, previews the Gemini declaration, validates mock JSON, and supports approved GET path/query mappings. Existing definitions are immutable. |
+| Playground `/playground` | Select an agent, version and input. Run posts to its executions collection. The response contains the stored output, trace, per-call IDs, terminal error and usage coverage. A completed request can prefill a new test. |
+| Executions `/executions` | Lists saved executions for the selected agent using server pagination. Opening a row reads the saved detail, including its configuration, trace and historical test snapshot. |
+| Test cases `/test-cases` | Create or edit agent-scoped cases. Use JSON for typed expected values. Negative checks accept arbitrary valid tool identifiers. Running a case posts its prompt version to the case's run endpoint and opens the saved execution and assessment. |
+| Regressions `/regressions`, `/regressions/new` | Select distinct versions and cases, review the execution count, then start one synchronous comparison. The saved report links both executions and distinguishes paired rates, independent denominators and incomplete evidence. |
+
+Playground, executions, test cases and regressions also have agent-specific routes under `/agents/:agentId/`. Details use `/agents/:agentId/executions/:executionId` and `/agents/:agentId/regressions/:regressionId`. Refreshing a detail page only reads saved data. The API supports pagination on execution history and does not currently offer source or status filters.
+
+The protected `GET /api/workspace` read endpoint exposes the configured maximum cases per batch, maximum input characters, and HTTP request limits. Its overview view aggregates stored executions separately from the bounded recent lists. Tool metadata excludes HTTP endpoint allowlists and private registration configuration. HTTP execution still depends on the server's current endpoint approval. Regression batches support built-in, mock, and approved HTTP tools.
+
+### Browser walkthrough
+
+1. Start both apps using the local setup above. Sign in and choose **Register tool**. Create a mock named `inventory_lookup` with a description, zero parameters, and simulated JSON response `{"stock":12}`. Use a fresh name if that definition already exists.
+2. Create an agent, select the registered tool, and save. In its detail page save a system prompt instructing Gemini to call the tool once, then report its returned stock count.
+3. Open **Playground**, select the version, and ask for the stock count. Open the saved execution. Expand the attempted call, handler invocation and result, and compare their call IDs.
+4. From the playground result choose **Create test from input**. Name the case, choose **Handler invoked**, select the tool, and save. Run it from **Test cases** against the first version and inspect the saved assertion evidence.
+5. Open the agent, choose the first version as the starting point, revise its instructions and save. In **Regressions**, compare the original and revised versions on that case. One case starts two executions. Inspect the paired denominators, case outcome and both linked traces.
+6. Refresh the report, navigate back to history, and end the session. Opening a protected deep link again should request the token. The workspace also includes this sequence under **Workflow guide**.
+
+The browser uses a 180-second timeout for expensive POSTs. On a lost connection, check history before starting another run. Configure Vercel to call the Render origin directly and set Render's `FRONTEND_ORIGIN` to the exact frontend origin. Production requires working Atlas access, valid Gemini access with available quota, and two distinct JWT signing secrets.
+
 ## Verification
+
+The [Phase 09 audit](PHASE-09-AUDIT.md) records the security findings, live browser results, deployment settings and isolated verification procedure.
 
 ```sh
 npm --prefix backend test
@@ -36,7 +70,7 @@ With `NODE_ENV=production`, the backend requires `MONGODB_URI` and starts listen
 
 | Service | Settings |
 | --- | --- |
-| Render | Use the `backend` root directory, `npm ci` as the build command, `npm start` as the start command, and `/api/health` as the health check path. Set `FRONTEND_ORIGIN` to the Vercel origin and add `MONGODB_URI` and `GEMINI_API_KEY` as backend environment variables. |
+| Render | Use the `backend` root directory, `npm ci` as the build command, `npm start` as the start command, and `/api/health` as the health check path. Set `NODE_ENV=production`, `FRONTEND_ORIGIN` to the Vercel HTTPS origin, and supply `MONGODB_URI`, `GEMINI_API_KEY`, `JWT_ACCESS_SECRET`, and `JWT_REFRESH_SECRET` as private backend environment variables. |
 | Vercel | Use the `frontend` root directory, Vite preset, and Node.js 22. Set `VITE_API_URL` to the Render origin. The included rewrite supports React Router deep links. |
 | Atlas | Create database credentials, authorize the backend connection in Atlas network access settings, and use the Atlas connection string as `MONGODB_URI`. |
 
@@ -85,12 +119,17 @@ Routes validate request input with Zod before controllers pass it to services. S
 
 ### Manual verification
 
-Point the backend at a disposable MongoDB database and start it with `npm --prefix backend run dev`. In PowerShell:
+Point the backend at a disposable MongoDB database, start it with `npm --prefix backend run dev`, and create an account in the frontend. Use that account in PowerShell:
 
 ```powershell
 $api = 'http://localhost:3000/api'
-$reviewerToken = [System.Net.NetworkCredential]::new('', (Read-Host 'Reviewer token' -AsSecureString)).Password
-$auth = @{ Headers = @{ Authorization = "Bearer $reviewerToken" } }
+$origin = 'http://localhost:5173'
+$creds = Get-Credential -Message 'AgentLens login' -UserName 'you@example.com'
+Invoke-RestMethod "$api/auth/login" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -SessionVariable agentLensSession -Body (@{
+  email = $creds.UserName
+  password = $creds.GetNetworkCredential().Password
+} | ConvertTo-Json) | Out-Null
+$auth = @{ Headers = @{ Origin = $origin }; WebSession = $agentLensSession }
 $json = @{ ContentType = 'application/json' }
 Invoke-RestMethod "$api/tools" @auth
 $agent = (Invoke-RestMethod "$api/agents" -Method Post @auth @json -Body (@{
@@ -107,7 +146,7 @@ Invoke-RestMethod "$agentUrl/versions" @auth
 Invoke-RestMethod "$agentUrl/versions/$($version._id)" @auth
 ```
 
-The API tests mock the database operations. Management requests require a valid reviewer bearer token.
+The API tests mock the database operations. Management requests require a signed-in account.
 
 ## Custom tool registration
 
@@ -145,7 +184,8 @@ For HTTP tools, set `HTTP_TOOL_ALLOWED_ENDPOINTS` in the backend environment to 
     "endpoint": "https://api.example.com/v1/stores/{storeId}",
     "path": { "storeId": "store" },
     "query": { "limit": "limit" }
-  }
+  },
+  "fallbackResponse": { "stock": null }
 }
 ```
 
@@ -174,7 +214,7 @@ Types in public metadata are `builtin`, `http`, and `mock`. The existing `parame
 
 On agent creation or update, `allowedTools` accepts up to 20 distinct names from the unified registry. Execution and regression snapshots support an optional `configSnapshot.toolDefinitions` array for compatibility with older records. When present, it must contain one definition per selected tool, including its version and applicable HTTP mapping or mock response. Treat mock data and endpoint templates as non-secret configuration. The future runner should resolve definitions once at the start and reuse the same snapshot on both sides of a regression comparison.
 
-Custom tool registration requires a valid reviewer bearer token.
+Custom tool registration requires a signed-in account.
 
 ## Internal tool execution
 
@@ -208,7 +248,11 @@ An unknown doctor returns `DOCTOR_NOT_FOUND`. A known doctor with no slots for a
 
 ### HTTP policy and local verification
 
-HTTP execution defaults to off and returns `HTTP_TOOL_DISABLED`. Setting `HTTP_TOOL_ENABLED=true` enables HTTPS GET for currently approved exact templates. Path substitutions accept only safe ASCII segment values and are encoded separately from query parameters. The resolver accepts public IPv4 destinations only. Special-purpose ranges, private or metadata destinations, and all IPv6 addresses are rejected. The native HTTPS client connects to the validated literal IP while using the approved hostname for TLS certificate verification, SNI, and the HTTP Host header. It does not follow redirects, retry, send application credentials, or read beyond the configured response limit. The HTTP budget includes DNS resolution, connection, and response reading. It defaults to 5 seconds and can be reduced by the caller's deadline. [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+HTTP execution is available to every account for assigned tools with an approved HTTPS GET template. Set `HTTP_TOOL_ALLOWED_ENDPOINTS` to approve destinations. Path substitutions accept only safe ASCII segment values and are encoded separately from query parameters. The resolver accepts public IPv4 destinations only. Special-purpose ranges, private or metadata destinations, and all IPv6 addresses are rejected. The native HTTPS client connects to the validated literal IP while using the approved hostname for TLS certificate verification, SNI, and the HTTP Host header. Redirects and retries are disabled. Requests use fixed headers and bounded response reading. [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+
+The HTTP budget covers DNS, connection, and response reading. It defaults to 5 seconds and 64 KiB per live response. Configure these limits with `HTTP_TOOL_TIMEOUT_MS` and `TOOL_MAX_RESULT_BYTES`. The overall execution deadline can cut an HTTP call short.
+
+An optional `fallbackResponse` supplies JSON after timeouts, oversize responses, invalid JSON, or upstream failures when the execution still has time. It must fit the active response cap and the 16 KiB definition cap. Configure it in the same shape as the live response. Gemini receives both the sanitized error and clearly labeled fallback data. The trace preserves the HTTP failure and records the fallback separately under the same tool call ID. Execution History shows Gemini latency, tool elapsed time, and JSON payload size when available. A timeout shows how long AgentLens waited. Existing tool definitions stay immutable. To add a fallback to an existing definition, register a new name and assign it to the agent.
 
 From the repository root, run the built-in, mock, invalid-argument, and unauthorized checks without contacting an external endpoint:
 
@@ -244,7 +288,19 @@ The smoke check makes up to two live Gemini requests. It asks for one native doc
 
 ## Agent execution and observability
 
-Set `REVIEWER_ACCESS_TOKEN` in the backend environment to a high-entropy URL-safe token of at least 32 characters. Send it as `Authorization: Bearer <token>` on management and execution requests. Keep the configured value out of frontend builds, source, and logs. Serve reviewer traffic over HTTPS when deployed. Protected endpoints return `503 REVIEWER_ACCESS_UNCONFIGURED` when the backend has no token and `401 REVIEWER_ACCESS_REQUIRED` when a configured token is missing or incorrect in the request. `GET /api/health` stays public.
+Protected endpoints use an access JWT in an HttpOnly cookie and return `401 AUTH_REQUIRED` when the session is invalid. `GET /api/health` stays public.
+
+| Method and route | Purpose |
+| --- | --- |
+| `POST /api/auth/signup` | Create an account and sign in with `name`, `email`, and `password`. |
+| `POST /api/auth/login` | Sign in with `email` and `password`. |
+| `GET /api/auth/me` | Read the signed-in profile. |
+| `POST /api/auth/refresh` | Rotate the refresh JWT and issue a new access cookie. |
+| `POST /api/auth/logout` | Revoke the session and clear both cookies. |
+
+Access JWTs last 15 minutes. Refresh sessions have a seven-day absolute lifetime, and MongoDB stores only the current refresh token's hash. Set `FRONTEND_ORIGIN` to the exact origin allowed to send writes. Both JWT cookies are Secure in production. For frontend and API on the same site, use the default `AUTH_COOKIE_SAME_SITE=lax`. For separate sites such as default Vercel and Render domains, set `AUTH_COOKIE_SAME_SITE=none` on the HTTPS backend. Cross-site cookies are partitioned and require a browser that accepts them. For local development, use the same hostname for both apps, such as `localhost`. Set distinct random signing secrets of at least 32 characters for persistent local sessions, or omit both values to use process-local keys.
+
+Records created before account ownership remain in MongoDB and are hidden from account APIs. Assign legacy records only after verifying ownership across the agent, its versions, tests, runs, and custom tools. Startup creates the new per-account tool index before retiring the former global unique name index.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
@@ -278,11 +334,11 @@ Execution POSTs allow ten requests per minute per IP. The process accepts two co
 npm --prefix backend run check:execution
 ```
 
-The script uses the configured Gemini key and starts a loopback-only API server with an ephemeral reviewer token. It creates a randomly named MongoDB database, registers a fictional mock tool, creates agents and immutable prompts, executes both the built-in and mock workflows, reads the persisted details, and drops the database it created. Use a MongoDB connection with rights to create and drop that disposable database, or point `MONGODB_URI` at a disposable local MongoDB instance. The ordinary API tests use mocked Gemini and MongoDB operations.
+The script uses the configured Gemini key and starts a loopback-only API server with a temporary account. It creates a randomly named MongoDB database, registers a fictional mock tool, creates agents and immutable prompts, executes both the built-in and mock workflows, reads the persisted details, and drops the database it created. Use a MongoDB connection with rights to create and drop that disposable database, or point `MONGODB_URI` at a disposable local MongoDB instance. The ordinary API tests use mocked Gemini and MongoDB operations.
 
 ## Saved test cases and deterministic assessment
 
-All endpoints below are scoped to an agent and require the reviewer bearer token.
+All endpoints below are scoped to an agent and require a signed-in account.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
@@ -314,12 +370,17 @@ Future regression services can resolve one execution configuration and reuse it 
 
 ### Manual verification with a disposable database
 
-Start the configured backend and run this PowerShell example. It uses the fictional doctor fixture and the reviewer token entered at the prompt.
+Start the configured backend and run this PowerShell example. It uses the fictional doctor fixture and an account you have already created.
 
 ```powershell
 $api = 'http://localhost:3000/api'
-$token = [System.Net.NetworkCredential]::new('', (Read-Host 'Reviewer token' -AsSecureString)).Password
-$auth = @{ Headers = @{ Authorization = "Bearer $token" } }
+$origin = 'http://localhost:5173'
+$creds = Get-Credential -Message 'AgentLens login' -UserName 'you@example.com'
+Invoke-RestMethod "$api/auth/login" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -SessionVariable agentLensSession -Body (@{
+  email = $creds.UserName
+  password = $creds.GetNetworkCredential().Password
+} | ConvertTo-Json) | Out-Null
+$auth = @{ Headers = @{ Origin = $origin }; WebSession = $agentLensSession }
 $json = @{ ContentType = 'application/json' }
 $agent = (Invoke-RestMethod "$api/agents" -Method Post @auth @json -Body (@{
   name = 'Fictional appointment agent'
@@ -362,7 +423,7 @@ The live model can choose different calls. For repeatable passing, failing, and 
 
 ## Prompt regression testing
 
-All regression endpoints require the reviewer bearer token. They are scoped to one agent.
+All regression endpoints require a signed-in account. They are scoped to one agent.
 
 | Method and path | Behavior |
 | --- | --- |
@@ -411,9 +472,9 @@ Illustrative response excerpt. These counts describe the shape of the report and
 }
 ```
 
-Malformed selections return `400`. Missing or cross-agent versions and cases return `404`. Unsupported HTTP selections or invalid execution settings return `409`. Admission limits return `429`. If the run cannot save its state, `503 REGRESSION_PERSISTENCE_FAILED` includes its allocated ID in `error.details.regressionId`. The ID may resolve to the last saved state.
+Malformed selections return `400`. Missing or cross-agent versions and cases return `404`. Unapproved HTTP endpoints or invalid execution settings return `409`. Admission limits return `429`. If the run cannot save its state, `503 REGRESSION_PERSISTENCE_FAILED` includes its allocated ID in `error.details.regressionId`. The ID may resolve to the last saved state.
 
-The service captures both prompts, the selected test inputs and assertions, and one configuration before the first Gemini request. It runs baseline then candidate for each case through the existing test service and deterministic evaluator. The service writes each terminal assessment and execution link before starting the next side. Later agent or test edits do not affect the run. Configurations with HTTP tools are rejected because the backend has no record-and-replay mechanism. Built-in and mock results are bounded, but model nondeterminism and provider changes can still affect outcomes.
+The service captures both prompts, the selected test inputs and assertions, and one configuration before the first Gemini request. It runs baseline then candidate for each case through the existing test service and deterministic evaluator. The service writes each terminal assessment and execution link before starting the next side. Later agent or test edits do not affect the run. Each version makes its own bounded HTTP calls against the same approved tool definitions. Upstream data, timing, and fallback use can differ across versions. Open each saved execution to inspect its live result, error, or fallback. Model nondeterminism and provider changes can also affect outcomes.
 
 | Baseline | Candidate | Comparison outcome |
 | --- | --- | --- |

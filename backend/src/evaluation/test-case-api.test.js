@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { authenticated, mockActiveSession, origin, userId } from '../testing/auth-fixture.js';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,8 +17,7 @@ const otherId = id();
 const version = id();
 const url = `/api/agents/${agentId}/test-cases`;
 const executionsUrl = `/api/agents/${agentId}/executions`;
-const token = randomBytes(32).toString('hex');
-const api = request.agent(app).set('Authorization', `Bearer ${token}`);
+const api = authenticated(request.agent(app));
 const originalConfig = { ...config };
 const toolName = 'search_doctors';
 const input = 'Find fictional dermatologists in Bengaluru under 500 INR.';
@@ -50,13 +49,13 @@ async function saveTest(fields = definition) {
 }
 
 beforeEach(() => {
-  config.REVIEWER_ACCESS_TOKEN = token;
+  mockActiveSession();
   config.EXECUTION_CONCURRENCY = 2;
   config.EXECUTION_MODEL_REQUESTS_PER_HOUR = 60;
   agent = { _id: agentId, allowedTools: [toolName] };
   tests = new Map();
   executions = new Map();
-  vi.spyOn(Agent, 'findById').mockImplementation((key) =>
+  vi.spyOn(Agent, 'findOne').mockImplementation(({ _id: key }) =>
     lean(key === agentId ? agent : key === otherId ? { _id: otherId, allowedTools: [] } : null));
   vi.spyOn(PromptVersion, 'findOne').mockImplementation(({ _id, agentId: owner }) =>
     lean(_id === version && owner === agentId ? { _id, systemPrompt: 'Search fictional doctors.' } : null));
@@ -229,10 +228,10 @@ describe('test execution through the real harness with mocked provider and persi
     expect(stored.body.data).toMatchObject({ status: 'running', assessment: { status: 'not_evaluated' } });
   });
 
-  it('rejects untrusted traces, requires reviewer access, and shares the execution budget', async () => {
+  it('rejects untrusted traces, requires an authenticated session, and shares the execution budget', async () => {
     const test = await saveTest();
     const runUrl = `${url}/${test._id}/run`;
-    await request(app).post(runUrl).send({ promptVersionId: version }).expect(401);
+    await request(app).post(runUrl).set('Origin', origin).send({ promptVersionId: version }).expect(401);
     await api.post(runUrl).send({ promptVersionId: version, trace: [], assessment: { status: 'passed' } }).expect(400);
     config.EXECUTION_MODEL_REQUESTS_PER_HOUR = 1;
     executionLimiter.reserveModelRequest();
@@ -259,7 +258,7 @@ describe('test execution through the real harness with mocked provider and persi
 it('rejects editing nested snapshots on stored executions through document, query, and bulk writes', async () => {
   // Exercise the real Mongoose middleware without a database connection.
   vi.restoreAllMocks();
-  const stored = Execution.hydrate({
+  const stored = Execution.hydrate({ userId,
     _id: new Types.ObjectId(), agentId, promptVersionId: version, testCaseId: id(), source: 'test',
     input, testSnapshot: definition,
     configSnapshot: {
@@ -276,11 +275,11 @@ it('rejects editing nested snapshots on stored executions through document, quer
 });
 
 it('can run a captured snapshot with pre-resolved settings for a future regression caller', async () => {
-  const resolvedConfig = await resolveExecutionConfig(agent);
+  const resolvedConfig = await resolveExecutionConfig(userId, agent);
   agent.allowedTools = [];
   const testSnapshot = { ...definition, assertions: [{ type: 'tool_not_executed', toolName }] };
   const result = await executeTestSnapshot({
-    agentId, promptVersionId: version, testCaseId: id(), testSnapshot, resolvedConfig, source: 'regression',
+    userId, agentId, promptVersionId: version, testCaseId: id(), testSnapshot, resolvedConfig, source: 'regression',
   });
   expect(result.assessment.status).toBe('passed');
   expect(executions.get(result.executionId)).toMatchObject({

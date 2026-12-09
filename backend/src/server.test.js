@@ -16,6 +16,8 @@ it.each([
     env: {
       ...process.env,
       NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: 'access'.repeat(8),
+      JWT_REFRESH_SECRET: 'refresh'.repeat(8),
       MONGODB_URI: uri,
       FRONTEND_ORIGIN: 'http://localhost:5173',
       PORT: '3000',

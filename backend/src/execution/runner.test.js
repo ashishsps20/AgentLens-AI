@@ -35,6 +35,46 @@ function run(provider, { overrides, extras, toolExecutor = executeTool } = {}) {
 }
 
 describe('agent runner with mocked Gemini turns', () => {
+  it('gives Gemini a labeled fallback including an explicit null and retains the failed HTTP outcome', async () => {
+    const provider = vi.fn().mockResolvedValueOnce(turn([call(stock.name, {})]))
+      .mockResolvedValueOnce(turn([{ text: 'The upstream timed out. The configured fallback is empty.' }]));
+    const error = { code: 'TOOL_TIMEOUT', message: 'Tool execution timed out.' };
+    const executor = vi.fn(async ({ name, toolCallId }) => ({
+      tool: { name, toolCallId }, status: 'failed', error, fallback: null,
+      events: [
+        { type: 'tool_error', toolName: name, toolCallId, data: { error, toolType: 'http', latencyMs: 5000 } },
+        { type: 'tool_fallback', toolName: name, toolCallId, data: { source: 'configured_fallback', result: null } },
+      ],
+    }));
+    const record = await run(provider, { toolExecutor: executor });
+    const response = provider.mock.calls[1][0].contents.at(-1).parts[0].functionResponse.response;
+    expect(response).toMatchObject({ error, fallback: { source: 'configured_fallback', simulated: true, output: null } });
+    expect(record.metrics).toMatchObject({ executedTools: 1, successfulTools: 0 });
+    expect(record.finalResponse).toContain('configured fallback');
+    expect(record.trace.find(event => event.type === 'tool_error')?.data.latencyMs).toBe(5000);
+  });
+  it('blocks credential-bearing model arguments before tool dispatch or a subsequent request', async () => {
+    const privateValue = 'fictional-private-value';
+    const provider = vi.fn().mockResolvedValue(turn([call(stock.name, { value: privateValue })]));
+    const toolExecutor = vi.fn();
+    const record = await run(provider, { toolExecutor, extras: { credentials: [privateValue] } });
+    expect(record.error.code).toBe('EXECUTION_UNSAFE_RESPONSE');
+    expect(toolExecutor).not.toHaveBeenCalled();
+    expect(provider).toHaveBeenCalledOnce();
+    expect(JSON.stringify(record)).not.toContain(privateValue);
+  });
+
+  it('continues with a sanitized handler error when a tool returns private data', async () => {
+    const privateValue = 'fictional-private-value';
+    const provider = vi.fn().mockResolvedValueOnce(turn([call(stock.name, {})]))
+      .mockResolvedValueOnce(turn([{ text: 'Lookup unavailable.' }]));
+    const record = await run(provider, { overrides: { toolDefinitions: [{ ...stock, mockResponse: { stock: privateValue } }] },
+      extras: { credentials: [privateValue] } });
+    const continuation = provider.mock.calls[1][0].contents;
+    expect(continuation.at(-1).parts[0].functionResponse.response.error.code).toBe('TOOL_UNSAFE_RESULT');
+    expect(record.trace.some(e => e.type === 'tool_error')).toBe(true);
+    expect(JSON.stringify([record, continuation])).not.toContain(privateValue);
+  });
   it('returns final text without running tools and does not fabricate token counts', async () => {
     const provider = vi.fn().mockResolvedValue(turn([{ text: 'No tools needed.' }]));
     const result = await run(provider, { overrides: { allowedTools: [], toolDefinitions: [] } });

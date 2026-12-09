@@ -28,6 +28,7 @@ regressionCaseSchema.pre('validate', function () {
 });
 
 const regressionRunSchema = new Schema({
+  userId: { ...reference('User'), immutable: true },
   agentId: { ...reference('Agent'), immutable: true },
   baselineVersionId: { ...reference('PromptVersion'), immutable: true },
   candidateVersionId: { ...reference('PromptVersion'), immutable: true },
@@ -65,6 +66,8 @@ regressionRunSchema.pre('validate', function () {
   }
 });
 
-regressionRunSchema.index({ agentId: 1, createdAt: -1 });
+regressionRunSchema.index({ userId: 1, agentId: 1, createdAt: -1 });
+
+regressionRunSchema.index({ userId: 1, createdAt: -1 });
 
 export const RegressionRun = model('RegressionRun', regressionRunSchema);

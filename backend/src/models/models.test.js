@@ -1,7 +1,8 @@
 import { Types } from 'mongoose';
 import { describe, expect, it } from 'vitest';
-import { Agent, Execution, PromptVersion, RegressionRun, TestCase } from './index.js';
+import { Agent, Execution, PromptVersion, RegressionRun, TestCase, ToolDefinition } from './index.js';
 
+const userId = new Types.ObjectId();
 const agentId = new Types.ObjectId();
 const baselineVersionId = new Types.ObjectId();
 const candidateVersionId = new Types.ObjectId();
@@ -19,14 +20,14 @@ const testSnapshot = {
 
 function execution(fields = {}) {
   return new Execution({
-    agentId, promptVersionId: baselineVersionId, source: 'playground', input: testSnapshot.input,
+    userId, agentId, promptVersionId: baselineVersionId, source: 'playground', input: testSnapshot.input,
     configSnapshot, ...fields,
   });
 }
 
 function regressionRun(fields = {}) {
   return new RegressionRun({
-    agentId, baselineVersionId, candidateVersionId, configSnapshot,
+    userId, agentId, baselineVersionId, candidateVersionId, configSnapshot,
     cases: [{ testCaseId: new Types.ObjectId(), testSnapshot }],
     ...fields,
   });
@@ -34,7 +35,7 @@ function regressionRun(fields = {}) {
 
 describe('Agent and prompt versions', () => {
   it('defaults tools to an empty list and rejects duplicate tool names', async () => {
-    const agent = new Agent({ name: '  Appointment agent  ' });
+    const agent = new Agent({ userId, name: '  Appointment agent  ' });
     await expect(agent.validate()).resolves.toBeUndefined();
     expect(agent.name).toBe('Appointment agent');
     expect(agent.allowedTools).toEqual([]);
@@ -43,10 +44,10 @@ describe('Agent and prompt versions', () => {
   });
 
   it('requires an agent and a positive integer version and preserves prompt whitespace', async () => {
-    const version = new PromptVersion({ agentId, version: 1, systemPrompt: '  Keep these spaces.\n' });
+    const version = new PromptVersion({ userId, agentId, version: 1, systemPrompt: '  Keep these spaces.\n' });
     await expect(version.validate()).resolves.toBeUndefined();
     expect(version.systemPrompt).toBe('  Keep these spaces.\n');
-    const invalid = new PromptVersion({ version: 1.5, systemPrompt: '   ' });
+    const invalid = new PromptVersion({ userId, version: 1.5, systemPrompt: '   ' });
     await expect(invalid.validate()).rejects.toMatchObject({
       errors: { agentId: expect.anything(), version: expect.anything(), systemPrompt: expect.anything() },
     });
@@ -56,7 +57,7 @@ describe('Agent and prompt versions', () => {
   });
 
   it('rejects edits through hydrated saves, query updates, replacements, and bulk writes', async () => {
-    const stored = PromptVersion.hydrate({ _id: baselineVersionId, agentId, version: 1, systemPrompt: 'Before' });
+    const stored = PromptVersion.hydrate({ userId, _id: baselineVersionId, agentId, version: 1, systemPrompt: 'Before' });
     stored.systemPrompt = 'After';
     const filter = { _id: baselineVersionId };
     const update = { $set: { systemPrompt: 'After' } };
@@ -69,6 +70,18 @@ describe('Agent and prompt versions', () => {
     await expect(PromptVersion.bulkWrite([{ updateOne: { filter, update } }]))
       .rejects.toThrow('Prompt versions are immutable.');
   });
+});
+
+it('protects saved custom definitions and historical prompt references through model write methods', async () => {
+  const definition = { name: 'inventory', type: 'mock', description: 'Fictional inventory.',
+    parameterSchema: { type: 'object', properties: {} }, mockResponse: { stock: 1 } };
+  const saved = ToolDefinition.hydrate({ userId, _id: new Types.ObjectId(), version: 1, ...definition });
+  const filter = { _id: saved._id };
+  await expect(saved.save()).rejects.toThrow('Tool definitions are immutable');
+  await expect(ToolDefinition.replaceOne(filter, definition)).rejects.toThrow('immutable');
+  await expect(ToolDefinition.bulkWrite([{ updateOne: { filter, update: { $set: { description: 'Revised' } } } }]))
+    .rejects.toThrow('immutable');
+  await expect(PromptVersion.deleteOne(filter)).rejects.toThrow('immutable');
 });
 
 describe('Execution', () => {
@@ -162,7 +175,7 @@ describe('Execution', () => {
 
 describe('Test cases and regressions', () => {
   it('accepts the explicit attempt and execution assertions and rejects the ambiguous names', async () => {
-    const test = new TestCase({ agentId, ...testSnapshot });
+    const test = new TestCase({ userId, agentId, ...testSnapshot });
     const toolName = 'search_doctors';
     test.assertions = ['tool_attempted', 'tool_executed', 'tool_not_attempted', 'tool_not_executed']
       .map((type) => ({ type, toolName }));
@@ -174,7 +187,7 @@ describe('Test cases and regressions', () => {
   });
 
   it('rejects empty assertions and missing argument expectations, and accepts null as an expected value', async () => {
-    const testCase = new TestCase({ agentId, ...testSnapshot, assertions: [] });
+    const testCase = new TestCase({ userId, agentId, ...testSnapshot, assertions: [] });
     await expect(testCase.validate()).rejects.toHaveProperty('errors.assertions');
     testCase.assertions = [{ ...testSnapshot.assertions[0], expectedValue: undefined }];
     await expect(testCase.validate()).rejects.toMatchObject({
@@ -196,7 +209,7 @@ describe('Test cases and regressions', () => {
   });
 
   it('retains the tested assertions and requires two distinct executions for a completed comparison', async () => {
-    const testCase = new TestCase({ agentId, ...testSnapshot });
+    const testCase = new TestCase({ userId, agentId, ...testSnapshot });
     const original = new Types.ObjectId();
     const run = regressionRun({
       status: 'completed', completedAt: new Date(),
