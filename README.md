@@ -53,3 +53,171 @@ Use one `toolCallId` and tool name across each tool attempt. Record `tool_call` 
 | `tool_not_executed` | No `tool_started` for the named tool. A rejected attempt can satisfy this assertion. |
 
 The evaluator should use a complete trace for absence checks. Use a zero-based `assertionIndex` for assertion details and include the supporting `toolCallId` when a specific call is evidence. An interrupted or unusable execution should produce an `error` assessment, with a message and an optional assertion index if the error can be tied to a specific assertion.
+
+## Agent and prompt version APIs
+
+Management responses use `{"data": ...}`. Agent list responses also include `pagination`. Errors use `{"error":{"code":"...","message":"..."}}`, with field details for validation errors. The health endpoint keeps its existing contract.
+
+| Method and path | Request | Success response |
+| --- | --- | --- |
+| `POST /api/agents` | `{"name":"Appointment agent","description":"Finds fictional doctors","allowedTools":["search_doctors"]}` | `201` with the created agent in `data`. Only `name` is required. |
+| `GET /api/agents?page=1&limit=20` | Optional query parameters. Page defaults to 1 and is capped at 10,000. Limit defaults to 20 and is capped at 100. | `200` with the agent list and `{"page":1,"limit":20,"total":1,"totalPages":1}` in `pagination`. |
+| `GET /api/agents/:agentId` | Agent ObjectId in the path. | `200` with the requested agent in `data`. |
+| `PATCH /api/agents/:agentId` | One or more editable fields, for example `{"description":"Updated description","allowedTools":[]}`. | `200` with the updated agent in `data`. |
+| `POST /api/agents/:agentId/versions` | `{"systemPrompt":"Respect the maximum fee.","changeNote":"Initial version"}`. Only `systemPrompt` is required. | `201` with the new prompt version in `data`. |
+| `GET /api/agents/:agentId/versions` | Agent ObjectId in the path. | `200` with all of the agent's versions in `data`, ordered by version descending. An agent with zero versions returns `{"data":[]}`. |
+| `GET /api/agents/:agentId/versions/:versionId` | Agent and prompt version ObjectIds in the path. | `200` with the requested prompt version in `data`. |
+| `GET /api/tools` | No body. | `200` with built-in and custom tool metadata in `data`. |
+| `POST /api/tools` | A custom HTTP or mock definition. See the registration examples below. | `201` with the new tool's public metadata in `data`. |
+| `GET /api/tools/:toolName` | Function name in the path. | `200` with public tool metadata in `data`, or `404 TOOL_NOT_FOUND`. |
+
+Example agent and prompt version responses, with timestamps omitted for brevity:
+
+```json
+{"data":{"_id":"507f1f77bcf86cd799439011","name":"Appointment agent","description":"","allowedTools":["search_doctors"]}}
+```
+
+```json
+{"data":{"_id":"507f1f77bcf86cd799439012","agentId":"507f1f77bcf86cd799439011","version":1,"systemPrompt":"Respect the maximum fee.","changeNote":"Initial version"}}
+```
+
+Routes validate request input with Zod before controllers pass it to services. Services use the Mongoose models. Agent tool validation and `GET /api/tools` use the same registry, which combines MongoDB definitions with the built-in `search_doctors` and `check_availability` catalog entries. Prompt creation reads the latest version, inserts the next one, and retries on a collision with the unique `(agentId, version)` index. After five failed attempts it returns `409 VERSION_CONFLICT`. Validation failures return `400`, missing or mismatched resources return `404`, and unexpected errors return a generic `500`.
+
+### Manual verification
+
+Point the backend at a disposable MongoDB database and start it with `npm --prefix backend run dev`. In PowerShell:
+
+```powershell
+$api = 'http://localhost:3000/api'
+$json = @{ ContentType = 'application/json' }
+Invoke-RestMethod "$api/tools"
+$agent = (Invoke-RestMethod "$api/agents" -Method Post @json -Body (@{
+  name = 'Appointment agent'
+  allowedTools = @('search_doctors')
+} | ConvertTo-Json)).data
+$agentUrl = "$api/agents/$($agent._id)"
+Invoke-RestMethod "$api/agents?page=1&limit=20"
+Invoke-RestMethod $agentUrl
+Invoke-RestMethod $agentUrl -Method Patch @json -Body '{"description":"Updated description"}'
+$version = (Invoke-RestMethod "$agentUrl/versions" -Method Post @json -Body '{"systemPrompt":"Respect the maximum fee."}').data
+Invoke-RestMethod "$agentUrl/versions" -Method Post @json -Body '{"systemPrompt":"Ask for a fee limit if it is missing."}'
+Invoke-RestMethod "$agentUrl/versions"
+Invoke-RestMethod "$agentUrl/versions/$($version._id)"
+```
+
+The API tests mock the database operations. Before public deployment, restrict access to the management endpoints. The current backend has no authentication or demo access control. CORS and rate limiting do not authorize writes.
+
+## Custom tool registration
+
+Send JSON to `POST /api/tools`. This example registers a mock tool:
+
+```json
+{
+  "name": "lookup_inventory",
+  "description": "Returns a sample inventory count for a store.",
+  "type": "mock",
+  "parameterSchema": {
+    "type": "object",
+    "properties": { "store": { "type": "string", "description": "Store ID" } },
+    "required": ["store"],
+    "additionalProperties": false
+  },
+  "mockResponse": { "stock": 12 }
+}
+```
+
+For HTTP tools, set `HTTP_TOOL_ALLOWED_ENDPOINTS` in the backend environment to a comma-separated list of exact HTTPS URL templates. The default is empty, which disables HTTP registration. For this example, an operator must first approve `https://api.example.com/v1/stores/{storeId}` and restart the backend.
+
+```json
+{
+  "name": "live_inventory",
+  "description": "Looks up live inventory for a store.",
+  "type": "http",
+  "parameterSchema": {
+    "type": "object",
+    "properties": { "store": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } },
+    "required": ["store"]
+  },
+  "httpConfig": {
+    "method": "GET",
+    "endpoint": "https://api.example.com/v1/stores/{storeId}",
+    "path": { "storeId": "store" },
+    "query": { "limit": "limit" }
+  }
+}
+```
+
+The `path` and `query` keys name URL parameters, and their values name declared tool arguments. All path placeholders must map to required arguments. Approval applies to the entire template, including its host and path. Templates have fixed hosts, with placeholders allowed only as complete path segments. Query strings, fragments, credentials, explicit ports, and auth headers are unsupported. Registration does not contact the URL.
+
+The mock example returns this public response from registration and from `GET /api/tools/lookup_inventory`. The list endpoint returns an array of the same metadata objects.
+
+```json
+{
+  "data": {
+    "name": "lookup_inventory",
+    "description": "Returns a sample inventory count for a store.",
+    "type": "mock",
+    "parameters": {
+      "type": "object",
+      "properties": { "store": { "type": "string", "description": "Store ID" } },
+      "required": ["store"],
+      "additionalProperties": false
+    },
+    "version": 1
+  }
+}
+```
+
+Types in public metadata are `builtin`, `http`, and `mock`. The existing `parameters` response field contains the schema submitted as `parameterSchema`. Public responses omit HTTP configuration and mock response bodies. Tool names are case-sensitive and use letters, digits, or underscores, with a letter or underscore first. The parameter schema supports up to 20 primitive properties, and mock responses may contain up to 16 KiB of JSON with nesting depth capped at 12. Registration returns `400` for invalid payloads or unapproved endpoints and `409 TOOL_NAME_CONFLICT` for taken names. To change a tool definition, register it under a new name.
+
+On agent creation or update, `allowedTools` accepts up to 20 distinct names from the unified registry. Execution and regression snapshots support an optional `configSnapshot.toolDefinitions` array for compatibility with older records. When present, it must contain one definition per selected tool, including its version and applicable HTTP mapping or mock response. Treat mock data and endpoint templates as non-secret configuration. The future runner should resolve definitions once at the start and reuse the same snapshot on both sides of a regression comparison.
+
+Restrict registration with server-enforced access control before public deployment.
+
+## Internal tool execution
+
+`executeTool({ toolCallId, name, args }, { allowedTools, toolDefinitions, deadlineAt, signal })` is a backend-only service. Callers populate `allowedTools` from the stored agent and resolve `toolDefinitions` at execution start. The service never loads a newer definition mid-run. `deadlineAt` is an optional Unix timestamp in milliseconds. A caller can also supply an `AbortSignal`. No HTTP execution endpoint is exposed.
+
+The service looks up the definition in the supplied snapshot, checks tool authorization, validates arguments against that same definition, and then invokes the registered strategy. Argument validation accepts only declared primitive fields, applies required fields, numeric bounds and the built-in calendar date format, and preserves the caller's original argument values and types. The default limits are 8 KiB for arguments and 64 KiB for results, configurable with `TOOL_MAX_ARGUMENT_BYTES` and `TOOL_MAX_RESULT_BYTES`.
+
+The caller records `tool_call` once, with the original arguments in `data.arguments`. The service returns trace events with the same `toolCallId`, plus identity, elapsed time, and a result or structured error:
+
+| Outcome | Service events |
+| --- | --- |
+| `rejected` before invocation | `tool_rejected` |
+| `succeeded` | `tool_started`, then `tool_result` |
+| `failed` after invocation | `tool_started`, then `tool_error` |
+
+Mock responses are returned as detached JSON and marked `simulated: true`. Treat all tool results as untrusted data.
+
+### Fictional doctor fixtures
+
+Search uses case-insensitive specialty and city matching and an inclusive fee cap in INR. Results follow the order shown below. Availability slots are fictional local times.
+
+| ID | Fictional name | Specialty | City | Fee | Available slots |
+| --- | --- | --- | --- | ---: | --- |
+| `doc-001` | Dr. Mira Sample | Dermatology | Bengaluru | ₹450 | 2030-01-15 at 09:00 and 10:30, 2030-01-16 at 14:00 |
+| `doc-002` | Dr. Kiran Example | Dermatology | Bengaluru | ₹500 | 2030-01-15 at 11:00 |
+| `doc-003` | Dr. Noor Demo | Dermatology | Bengaluru | ₹750 | None |
+| `doc-004` | Dr. Dev Fixture | Cardiology | Bengaluru | ₹650 | None |
+| `doc-005` | Dr. Tara Placeholder | Dermatology | Mumbai | ₹400 | None |
+
+An unknown doctor returns `DOCTOR_NOT_FOUND`. A known doctor with no slots for a valid date returns an empty slots array.
+
+### HTTP policy and local verification
+
+HTTP execution defaults to off and returns `HTTP_TOOL_DISABLED`. Setting `HTTP_TOOL_ENABLED=true` enables HTTPS GET for currently approved exact templates. Path substitutions accept only safe ASCII segment values and are encoded separately from query parameters. The resolver accepts public IPv4 destinations only. Special-purpose ranges, private or metadata destinations, and all IPv6 addresses are rejected. The native HTTPS client connects to the validated literal IP while using the approved hostname for TLS certificate verification, SNI, and the HTTP Host header. It does not follow redirects, retry, send application credentials, or read beyond the configured response limit. The HTTP budget includes DNS resolution, connection, and response reading. It defaults to 5 seconds and can be reduced by the caller's deadline. [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+
+From the repository root, run the built-in, mock, invalid-argument, and unauthorized checks without contacting an external endpoint:
+
+```sh
+npm --prefix backend run check:tools
+```
+
+For an optional live check, enable HTTP locally and approve a fixed HTTPS URL for a public IPv4 endpoint you control that returns small JSON. Substitute that exact URL in the command:
+
+```sh
+npm --prefix backend run check:tools -- --http https://api.example.com/health
+```
+
+Keep HTTP execution disabled in deployment until the pinned connection is verified in the target environment. Automated tests inject DNS and transport or mock the native request. They do not contact external endpoints.

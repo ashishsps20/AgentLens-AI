@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { maxAgentTools, snapshotToolSchema } from '../tools/definition.js';
 
 const embedded = { _id: false };
 
@@ -24,7 +25,22 @@ export const configSnapshotSchema = new Schema({
   timeoutMs: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   maxOutputTokens: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   toolRegistryVersion: { type: String, required: true, trim: true, maxlength: 100 },
-}, embedded);
+  toolDefinitions: {
+    type: [Schema.Types.Mixed],
+    default: undefined,
+    castNonArrays: false,
+    validate: {
+      validator(definitions) {
+        if (!Array.isArray(definitions) || definitions.length > maxAgentTools
+            || definitions.length !== this.allowedTools?.length) return false;
+        const remaining = new Set(this.allowedTools);
+        return definitions.every((definition) => snapshotToolSchema.safeParse(definition).success
+          && remaining.delete(definition.name));
+      },
+      message: 'Snapshot definitions must be valid and match the selected tools exactly.',
+    },
+  },
+}, { ...embedded, minimize: false });
 
 const eventTypes = [
   'model_request', 'model_response', 'tool_call', 'tool_rejected', 'tool_started', 'tool_result', 'tool_error', 'error',
