@@ -11,6 +11,7 @@
     "start": "node src/server.js",
     "check:services": "node scripts/check-services.js",
     "check:tools": "node scripts/check-tools.js",
+    "check:gemini-tools": "node scripts/check-gemini-tools.js",
     "test": "vitest run"
   },
   "dependencies": {

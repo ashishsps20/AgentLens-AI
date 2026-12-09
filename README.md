@@ -221,3 +221,21 @@ npm --prefix backend run check:tools -- --http https://api.example.com/health
 ```
 
 Keep HTTP execution disabled in deployment until the pinned connection is verified in the target environment. Automated tests inject DNS and transport or mock the native request. They do not contact external endpoints.
+
+## Gemini native function calling
+
+`generateGeminiTurn` accepts the system prompt, Gemini conversation contents, the trusted allowlist and resolved tool definitions, and effective model settings. It also accepts the caller's deadline and cancellation signal. It uses the backend's configured model and key by default. Each model request has one transport attempt and a bounded timeout. Client cancellation stops local waiting. Gemini may still process a submitted request. [Gemini SDK request configuration](https://googleapis.github.io/js-genai/release_docs/interfaces/types.GenerateContentConfig.html)
+
+The provider converts each eligible tool to a native declaration with `name`, `description`, and `parametersJsonSchema`. The same parameter definition is used by the execution service for argument validation. An HTTP declaration is available only when HTTP execution is enabled and the template still passes the server's endpoint policy. DNS and connection checks occur at actual execution time. The SDK's automatic function calling is disabled, so the provider never invokes tools.
+
+The result distinguishes final text, a turn with one or more tool calls, and a structured provider error. A tool turn may include observable text. Each call retains its arguments and any Gemini call ID and receives a separate internal `toolCallId`. The caller dispatches those calls through `executeTool`. Then `continueGeminiConversation` matches one outcome per internal ID, replays the original model content unchanged, and appends the function responses in request order. Errors are returned to Gemini as structured function responses, including the provider call ID when present. [Gemini thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures)
+
+The caller owns `model_request`, `model_response`, `tool_call`, and provider `error` trace entries. The tool engine owns `tool_started`, `tool_rejected`, `tool_result`, and `tool_error`. Model request latency is measured per request. Input, output, and total token counts are included only when Gemini reports them. Provider continuation content includes opaque fields and must stay out of traces. The adapter keeps it non-enumerable, and observable text excludes thought parts.
+
+With `GEMINI_API_KEY` configured in `backend/.env`, run:
+
+```sh
+npm --prefix backend run check:gemini-tools
+```
+
+The smoke check makes up to two live Gemini requests. It asks for one native doctor search, verifies the fictional fixture results, submits the result back to Gemini, and prints the final text plus selected trace events and metrics. It uses no MongoDB operations or custom HTTP endpoints. Automated tests replace the Gemini transport and run without Gemini usage.

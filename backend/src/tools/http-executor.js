@@ -19,17 +19,18 @@ function endpointNotAllowed() {
   return new ToolExecutionError('HTTP_ENDPOINT_NOT_ALLOWED', 'HTTP destination is not approved.');
 }
 
-export function buildHttpRequest(httpConfig, args, approvedEndpoints) {
-  const { endpoint, method, path, query } = httpConfig ?? {};
-  if (method !== 'GET' || !endpointTemplate.safeParse(endpoint).success || !approvedEndpoints.includes(endpoint)) {
-    throw endpointNotAllowed();
-  }
+export function isApprovedHttpEndpoint(httpConfig, approvedEndpoints) {
+  const { endpoint, method } = httpConfig ?? {};
+  if (method !== 'GET' || !endpointTemplate.safeParse(endpoint).success || !approvedEndpoints.includes(endpoint)) return false;
 
+  const { hostname } = new URL(endpoint);
+  return !/(?:^|\.)(?:localhost|local|internal)$/.test(hostname) && !/(?:^|\.)home\.arpa$/.test(hostname);
+}
+
+export function buildHttpRequest(httpConfig, args, approvedEndpoints) {
+  if (!isApprovedHttpEndpoint(httpConfig, approvedEndpoints)) throw endpointNotAllowed();
+  const { endpoint, path, query } = httpConfig;
   const parsedTemplate = new URL(endpoint);
-  if (/(?:^|\.)(?:localhost|local|internal)$/.test(parsedTemplate.hostname)
-      || /(?:^|\.)home\.arpa$/.test(parsedTemplate.hostname)) {
-    throw endpointNotAllowed();
-  }
   const pathname = parsedTemplate.pathname.replace(/%7B([^/%]+)%7D|\{([^/{}]+)\}/g, (_match, encoded, literal) => {
     const placeholder = encoded ?? literal;
     if (!path || !Object.hasOwn(path, placeholder) || !Object.hasOwn(args, path[placeholder])) {
