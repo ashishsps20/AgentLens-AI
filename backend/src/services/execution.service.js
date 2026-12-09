@@ -52,7 +52,7 @@ function persistenceError(record) {
 }
 
 export async function createExecution({
-  agentId, promptVersionId, input, source, signal, resolvedConfig, testContext,
+  agentId, promptVersionId, input, source, signal, deadlineAt, resolvedConfig, resolvedPromptVersion, testContext,
 }, { limiter = executionLimiter, runner = runAgent } = {}) {
   const credentials = [config.REVIEWER_ACCESS_TOKEN, config.GEMINI_API_KEY, config.MONGODB_URI].filter(Boolean);
   if (typeof input !== 'string' || !input.trim() || input.length > config.EXECUTION_MAX_INPUT_CHARS
@@ -69,9 +69,12 @@ export async function createExecution({
   const release = limiter.acquire();
   const startedAt = Date.now();
   try {
-    const agent = await getAgent(agentId);
-    const version = await PromptVersion.findOne({ _id: promptVersionId, agentId }).lean();
+    const agent = resolvedPromptVersion && resolvedConfig ? undefined : await getAgent(agentId);
+    const version = resolvedPromptVersion ?? await PromptVersion.findOne({ _id: promptVersionId, agentId }).lean();
     if (!version) throw new ApiError(404, 'VERSION_NOT_FOUND', 'Prompt version not found.');
+    if (resolvedPromptVersion && (String(version._id) !== promptVersionId || String(version.agentId) !== agentId)) {
+      throw new ApiError(404, 'VERSION_NOT_FOUND', 'Prompt version not found.');
+    }
     const snapshot = await resolveExecutionConfig(agent, resolvedConfig);
     if (snapshotContainsSensitiveData(snapshot, credentials) || containsCredential(version.systemPrompt, credentials)) {
       throw invalidToolConfiguration();
@@ -90,6 +93,9 @@ export async function createExecution({
       throw error;
     }
 
+    if (deadlineAt !== undefined && (Date.now() >= deadlineAt || signal?.aborted)) {
+      throw new ApiError(408, 'EXECUTION_DEADLINE_EXCEEDED', 'The remaining execution deadline expired.');
+    }
     try {
       await record.save();
       record.status = 'running';
@@ -103,7 +109,7 @@ export async function createExecution({
     try {
       outcome = await runner({
         input, systemPrompt: version.systemPrompt, configSnapshot: effective,
-        deadlineAt: startedAt + effective.timeoutMs, signal, credentials,
+        deadlineAt: Math.min(deadlineAt ?? Infinity, startedAt + effective.timeoutMs), signal, credentials,
         reserveModelRequest: limiter.reserveModelRequest,
       });
     } catch {

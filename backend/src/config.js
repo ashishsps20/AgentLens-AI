@@ -20,6 +20,8 @@ const envSchema = z.object({
   EXECUTION_MAX_TRACE_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(524_288),
   EXECUTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
   EXECUTION_MODEL_REQUESTS_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(60),
+  REGRESSION_MAX_CASES: z.coerce.number().int().min(1).max(3).default(3),
+  REGRESSION_TIMEOUT_MS: z.coerce.number().int().min(1).max(120_000).default(90_000),
   HTTP_TOOL_ALLOWED_ENDPOINTS: z.string().prefault('').transform((value) =>
     value.split(',').map((endpoint) => endpoint.trim()).filter(Boolean),
   ).pipe(z.array(endpointTemplate).max(50)),

@@ -1,5 +1,8 @@
 import { model, Schema } from 'mongoose';
-import { assessmentSchema, configSnapshotSchema, finalAssessmentStatuses, reference, testSnapshotSchema } from './embedded.js';
+import {
+  assessmentSchema, configSnapshotSchema, executionErrorSchema, finalAssessmentStatuses,
+  metricsSchema, reference, testSnapshotSchema,
+} from './embedded.js';
 
 const regressionCaseSchema = new Schema({
   testCaseId: reference('TestCase'),
@@ -8,6 +11,8 @@ const regressionCaseSchema = new Schema({
   candidateExecutionId: reference('Execution', false),
   baselineAssessment: assessmentSchema,
   candidateAssessment: assessmentSchema,
+  baselineMetrics: metricsSchema,
+  candidateMetrics: metricsSchema,
 }, { _id: false });
 
 regressionCaseSchema.pre('validate', function () {
@@ -37,6 +42,7 @@ const regressionRunSchema = new Schema({
     },
   },
   status: { type: String, required: true, enum: ['pending', 'running', 'completed', 'failed'], default: 'pending' },
+  error: executionErrorSchema,
   completedAt: {
     type: Date,
     required() { return this.status === 'completed' || this.status === 'failed'; },
@@ -50,6 +56,7 @@ regressionRunSchema.pre('validate', function () {
   if (this.completedAt && ['pending', 'running'].includes(this.status)) {
     this.invalidate('completedAt', 'Only finished regression runs have a completion timestamp.');
   }
+  if (this.error && this.status !== 'failed') this.invalidate('error', 'Only failed regressions may have a batch error.');
   if (this.status === 'completed' && this.cases?.some((entry) => {
     return !finalAssessmentStatuses.includes(entry?.baselineAssessment?.status)
       || !finalAssessmentStatuses.includes(entry?.candidateAssessment?.status);

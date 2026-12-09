@@ -359,3 +359,117 @@ if (($before.testSnapshot | ConvertTo-Json -Depth 12) -cne ($after.testSnapshot 
 ```
 
 The live model can choose different calls. For repeatable passing, failing, and incomplete-evidence fixtures without using Gemini, run `npm --prefix backend test -- src/evaluation/evaluator.test.js`.
+
+## Prompt regression testing
+
+All regression endpoints require the reviewer bearer token. They are scoped to one agent.
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/agents/:agentId/regressions` | Runs the selected test cases against both prompt versions. A saved run returns `201`, the report in `data`, and its URL in the `Location` header. Inspect `data.status` even when the HTTP request succeeds. |
+| `GET /api/agents/:agentId/regressions?page=1&limit=20` | Returns paginated runs and derived summaries, with per-case evidence available through the detail endpoint. |
+| `GET /api/agents/:agentId/regressions/:regressionId` | Returns the saved configuration, test snapshots, linked execution IDs, assessments, case outcomes, metrics, and summary. |
+
+Example creation request:
+
+```json
+{
+  "baselineVersionId": "507f1f77bcf86cd799439011",
+  "candidateVersionId": "507f1f77bcf86cd799439012",
+  "testCaseIds": ["507f1f77bcf86cd799439013", "507f1f77bcf86cd799439014"]
+}
+```
+
+Illustrative response excerpt. These counts describe the shape of the report and are not measured results.
+
+```json
+{
+  "data": {
+    "_id": "507f1f77bcf86cd799439015",
+    "status": "completed",
+    "cases": [
+      {
+        "testCaseId": "507f1f77bcf86cd799439013",
+        "baselineExecutionId": "507f1f77bcf86cd799439016",
+        "candidateExecutionId": "507f1f77bcf86cd799439017",
+        "baselineAssessment": { "status": "failed" },
+        "candidateAssessment": { "status": "passed" },
+        "outcome": "improved"
+      }
+    ],
+    "summary": {
+      "selected": 2,
+      "completedComparisons": 2,
+      "improved": 1,
+      "unchanged_passed": 1,
+      "baseline": { "evaluable": 2, "excluded": 0, "passRate": 50 },
+      "candidate": { "evaluable": 2, "excluded": 0, "passRate": 100 },
+      "passRateDifference": 50,
+      "paired": { "evaluable": 2, "excluded": 0, "baselinePassRate": 50, "candidatePassRate": 100, "passRateDifference": 50 }
+    }
+  }
+}
+```
+
+Malformed selections return `400`. Missing or cross-agent versions and cases return `404`. Unsupported HTTP selections or invalid execution settings return `409`. Admission limits return `429`. If the run cannot save its state, `503 REGRESSION_PERSISTENCE_FAILED` includes its allocated ID in `error.details.regressionId`. The ID may resolve to the last saved state.
+
+The service captures both prompts, the selected test inputs and assertions, and one configuration before the first Gemini request. It runs baseline then candidate for each case through the existing test service and deterministic evaluator. The service writes each terminal assessment and execution link before starting the next side. Later agent or test edits do not affect the run. Configurations with HTTP tools are rejected because the backend has no record-and-replay mechanism. Built-in and mock results are bounded, but model nondeterminism and provider changes can still affect outcomes.
+
+| Baseline | Candidate | Comparison outcome |
+| --- | --- | --- |
+| `failed` | `passed` | `improved` |
+| `passed` | `failed` | `regressed` |
+| `passed` | `passed` | `unchanged_passed` |
+| `failed` | `failed` | `unchanged_failed` |
+| Either side has an `error` or is unevaluated | | `inconclusive` |
+
+Each side reports pass, fail, error, and unevaluated counts. Pass rate is `passed / (passed + failed) × 100`. An empty denominator produces `null`. The paired rates use only cases evaluated on both sides. Differences are candidate minus baseline in percentage points. A completed comparison has two linked terminal assessments, which can include errors. Unfinished cases still count toward the selected total and appear as inconclusive. Metrics summarize measured execution latency, token counts, model requests, and attempted and executed tool calls. Each aggregate includes a sample count. Missing metrics are unavailable, and partial token usage is labeled. Differences alone do not establish that a prompt caused the change.
+
+The synchronous API is intended for direct requests to the Render backend. Defaults are three cases, one concurrent regression per process, and a 90-second batch deadline. It shares the other execution routes' per-IP rate limiter, concurrency admission, and rolling Gemini budget. The batch checks that there is room for at least one model request per side before it starts. It checks remaining capacity as it runs, and the execution service still charges budget immediately before each Gemini call. A deadline can shorten the last execution's available time. Database writes have their own timeouts, so some persistence can finish after the batch deadline. A process restart can leave a pending or running record with whatever links were already saved. The client should use a timeout compatible with the configured batch deadline and final writes, and fetch the saved report after a disconnect. [Render request limits](https://render.com/docs/render-vs-vercel-comparison)
+
+### Manual regression verification
+
+Use a disposable database for a real run. Follow the saved test case walkthrough to create `$agentUrl`, `$version`, `$test`, `$assertions`, and the PowerShell auth and JSON headers. Then add a candidate version and a second test:
+
+```powershell
+$candidate = (Invoke-RestMethod "$agentUrl/versions" -Method Post @auth @json -Body (@{
+  systemPrompt = 'Call search_doctors with the requested specialty, city, and numeric maximum fee. Summarize only the fictional results.'
+} | ConvertTo-Json)).data
+$secondTest = (Invoke-RestMethod "$agentUrl/test-cases" -Method Post @auth @json -Body (@{
+  name = 'Same lookup with a looser fee cap'
+  input = 'Search fictional Dermatology doctors in Bengaluru with a maximum fee of 700 INR.'
+  assertions = @(
+    @{ type = 'tool_executed'; toolName = 'search_doctors' },
+    @{ type = 'tool_argument_equals'; toolName = 'search_doctors'; argumentPath = 'maxFee'; expectedValue = 700 }
+  )
+} | ConvertTo-Json -Depth 8)).data
+$report = (Invoke-RestMethod "$agentUrl/regressions" -Method Post @auth @json -TimeoutSec 150 -Body (@{
+  baselineVersionId = $version._id
+  candidateVersionId = $candidate._id
+  testCaseIds = @($test._id, $secondTest._id)
+} | ConvertTo-Json)).data
+$reportUrl = "$agentUrl/regressions/$($report._id)"
+$report.summary | ConvertTo-Json -Depth 12
+foreach ($case in $report.cases) {
+  $case | Select-Object testCaseId, outcome, baselineAssessment, candidateAssessment | ConvertTo-Json -Depth 12
+  if ($case.baselineExecutionId -and $case.candidateExecutionId) {
+    $baseline = (Invoke-RestMethod "$agentUrl/executions/$($case.baselineExecutionId)" @auth).data
+    $candidateExecution = (Invoke-RestMethod "$agentUrl/executions/$($case.candidateExecutionId)" @auth).data
+    if (($baseline.configSnapshot | ConvertTo-Json -Depth 30) -cne ($candidateExecution.configSnapshot | ConvertTo-Json -Depth 30) -or
+        ($baseline.testSnapshot | ConvertTo-Json -Depth 30) -cne ($candidateExecution.testSnapshot | ConvertTo-Json -Depth 30)) {
+      throw 'The paired snapshots differ'
+    }
+  }
+}
+Invoke-RestMethod "$agentUrl/test-cases/$($test._id)" -Method Patch @auth @json -Body '{"name":"Edited after comparison"}'
+$saved = (Invoke-RestMethod $reportUrl @auth).data
+if (($report.cases | ConvertTo-Json -Depth 30) -cne ($saved.cases | ConvertTo-Json -Depth 30)) {
+  throw 'Historical evidence changed'
+}
+```
+
+Run the deterministic comparison and API fixtures to verify all outcome categories with simulated Gemini and mocked persistence:
+
+```sh
+npm --prefix backend test -- src/evaluation/regression-comparison.test.js src/evaluation/regression-api.test.js
+```
