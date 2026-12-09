@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { session, workspace } from '@/lib/api';
 import { useResource } from '@/lib/hooks';
-import { Access, WorkspaceContext } from '@/components/session';
+import { Access, Home, WorkspaceContext } from '@/components/session';
 import { Scope, Shell } from '@/components/shell';
 import { Header, LinkButton, Load } from '@/components/common';
 import { AgentDetail, AgentEditor, Agents } from '@/features/agents';
@@ -25,7 +25,7 @@ function Pages({ user, signOut }) {
     <Shell user={user} signOut={signOut}>
       <Suspense fallback={<p role="status">Loading overview…</p>}>
         <Routes key={pathname}>
-          <Route path="/" element={<Overview />} />
+          <Route path="/overview" element={<Overview />} />
           <Route path="/agents" element={<Agents />} />
           <Route path="/agents/new" element={<AgentEditor />} />
           <Route path="/agents/:agentId" element={<AgentDetail />} />
@@ -54,7 +54,7 @@ function Pages({ user, signOut }) {
             element={
               <>
                 <Header title="Page not found" />
-                <LinkButton to="/">Return to overview</LinkButton>
+                <LinkButton to="/overview">Return to overview</LinkButton>
               </>
             }
           />
@@ -76,7 +76,7 @@ function ActiveSession({ user, signOut }) {
   );
 }
 
-export default function App() {
+function Workspace() {
   const [user, setUser] = useState(null);
   const [signedOut, setSignedOut] = useState(false);
   const bootstrap = useResource('account', async () => {
@@ -101,7 +101,7 @@ export default function App() {
   if (account) {
     if (authPage) {
       const destination = location.state?.from;
-      const safePath = destination?.startsWith('/') && !destination.startsWith('//') ? destination : '/';
+      const safePath = destination?.startsWith('/') && !destination.startsWith('//') ? destination : '/overview';
       return <Navigate to={safePath} replace />;
     }
     return <ActiveSession key={account.id} user={account} signOut={async () => {
@@ -120,4 +120,9 @@ export default function App() {
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   }
   return <Access key={location.pathname} signup={location.pathname === '/signup'} enter={setUser} />;
+}
+
+export default function App() {
+  const { pathname } = useLocation();
+  return pathname === '/' ? <Home /> : <Workspace />;
 }

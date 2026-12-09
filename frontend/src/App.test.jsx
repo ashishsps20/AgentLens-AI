@@ -75,8 +75,16 @@ function open(path, authenticated = false) {
     </MemoryRouter>
   );
 }
-it('reports a healthy API after a public connection check', async () => {
+it('renders the public home and its account links without checking the API', async () => {
   open('/');
+  await act(async () => {});
+  expect(screen.getByRole('heading', { name: 'Build and test AI agents.' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe('/login');
+  expect(screen.getByRole('link', { name: 'Create an account' }).getAttribute('href')).toBe('/signup');
+  expect(handle).not.toHaveBeenCalled();
+});
+it('reports a healthy API after a public connection check', async () => {
+  open('/login');
   fireEvent.click(await screen.findByRole('button', { name: 'Check API' }));
   expect(await screen.findByText('API is healthy.')).toBeTruthy();
   expect(handle.mock.calls[0][0].headers.Authorization).toBeUndefined();

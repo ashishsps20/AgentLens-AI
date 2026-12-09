@@ -28,7 +28,7 @@ const navigation = [
   [
     'Workspace',
     [
-      ['Overview', '/', LayoutDashboard],
+      ['Overview', '/overview', LayoutDashboard],
       ['Agents', '/agents', Box],
       ['Tools', '/tools', Wrench],
     ],
@@ -81,7 +81,7 @@ export function Shell({ children, user, signOut }) {
       )}
       <aside className="sidebar">
         <Link
-          to="/"
+          to="/overview"
           className="brand-link"
           aria-label="AgentLens AI overview"
           onClick={() => openMobile(false)}
@@ -142,7 +142,7 @@ export function Shell({ children, user, signOut }) {
           >
             {mobile ? <X /> : <Menu />}
           </Button>
-          <Link to="/">Workspace</Link>
+          <Link to="/overview">Workspace</Link>
           <ChevronRight size={14} />
           <strong>{page}</strong>
           <details className="profile">

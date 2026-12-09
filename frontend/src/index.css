@@ -262,18 +262,24 @@ pre {
   height: 2px;
   background: #b3a3ff;
 }
-.access-intro h1 {
+.access-intro h1,
+.home-copy h1 {
   font-size: clamp(52px, 6.5vw, 89px);
   letter-spacing: -0.072em;
   line-height: 0.99;
   margin: 22px 0 18px;
 }
-.access-intro h1 span {
+.access-intro h1 span,
+.home-copy h1 span {
   color: #b9b0f5;
 }
-.access-intro > p {
+.access-intro > p,
+.home-copy > p {
   font-size: 16px;
   max-width: 450px;
+}
+.home-copy > .btn {
+  margin-top: 22px;
 }
 .diagram {
   position: relative;

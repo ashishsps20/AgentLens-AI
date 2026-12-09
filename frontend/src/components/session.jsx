@@ -16,7 +16,7 @@ import {
 import { Link, useLocation } from 'react-router-dom';
 import { api, session } from '@/lib/api';
 import { useAction } from '@/lib/hooks';
-import { Alert, Button } from './common';
+import { Alert, Button, LinkButton } from './common';
 
 export const WorkspaceContext = createContext(null);
 export const useWorkspace = () => useContext(WorkspaceContext);
@@ -62,6 +62,26 @@ function TraceDiagram() {
     </div>
   );
 }
+
+export function Home() {
+  return (
+    <main className="access">
+      <header className="access-bar">
+        <Brand />
+        <LinkButton to="/login">Sign in</LinkButton>
+      </header>
+      <div className="access-layout">
+        <section className="home-copy">
+          <h1>Build and test <span>AI agents.</span></h1>
+          <p>Connect your APIs as tools, inspect what your agents call, and compare prompt versions with repeatable tests.</p>
+          <LinkButton primary to="/signup">Create an account <ArrowRight size={16} /></LinkButton>
+        </section>
+        <TraceDiagram />
+      </div>
+    </main>
+  );
+}
+
 export function Access({ enter, signup }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -74,7 +94,7 @@ export function Access({ enter, signup }) {
   return (
     <main className="access">
       <header className="access-bar">
-        <Brand />
+        <Link to="/" className="brand-link" aria-label="AgentLens AI home"><Brand /></Link>
         <span className="workspace-label">
           <Layers3 size={15} /> Developer workspace
         </span>
