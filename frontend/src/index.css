@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-ring: var(--ring);
+  --radius-md: var(--radius);
+}
+
+:root {
+  --background: oklch(0.98 0.005 250);
+  --foreground: oklch(0.2 0.03 255);
+  --primary: oklch(0.38 0.13 258);
+  --primary-foreground: oklch(0.99 0 0);
+  --muted-foreground: oklch(0.45 0.03 255);
+  --ring: oklch(0.55 0.13 258);
+  --radius: 0.5rem;
+}
+
+@layer base {
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}
