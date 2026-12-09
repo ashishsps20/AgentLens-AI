@@ -89,23 +89,25 @@ Point the backend at a disposable MongoDB database and start it with `npm --pref
 
 ```powershell
 $api = 'http://localhost:3000/api'
+$reviewerToken = [System.Net.NetworkCredential]::new('', (Read-Host 'Reviewer token' -AsSecureString)).Password
+$auth = @{ Headers = @{ Authorization = "Bearer $reviewerToken" } }
 $json = @{ ContentType = 'application/json' }
-Invoke-RestMethod "$api/tools"
-$agent = (Invoke-RestMethod "$api/agents" -Method Post @json -Body (@{
+Invoke-RestMethod "$api/tools" @auth
+$agent = (Invoke-RestMethod "$api/agents" -Method Post @auth @json -Body (@{
   name = 'Appointment agent'
   allowedTools = @('search_doctors')
 } | ConvertTo-Json)).data
 $agentUrl = "$api/agents/$($agent._id)"
-Invoke-RestMethod "$api/agents?page=1&limit=20"
-Invoke-RestMethod $agentUrl
-Invoke-RestMethod $agentUrl -Method Patch @json -Body '{"description":"Updated description"}'
-$version = (Invoke-RestMethod "$agentUrl/versions" -Method Post @json -Body '{"systemPrompt":"Respect the maximum fee."}').data
-Invoke-RestMethod "$agentUrl/versions" -Method Post @json -Body '{"systemPrompt":"Ask for a fee limit if it is missing."}'
-Invoke-RestMethod "$agentUrl/versions"
-Invoke-RestMethod "$agentUrl/versions/$($version._id)"
+Invoke-RestMethod "$api/agents?page=1&limit=20" @auth
+Invoke-RestMethod $agentUrl @auth
+Invoke-RestMethod $agentUrl -Method Patch @auth @json -Body '{"description":"Updated description"}'
+$version = (Invoke-RestMethod "$agentUrl/versions" -Method Post @auth @json -Body '{"systemPrompt":"Respect the maximum fee."}').data
+Invoke-RestMethod "$agentUrl/versions" -Method Post @auth @json -Body '{"systemPrompt":"Ask for a fee limit if it is missing."}'
+Invoke-RestMethod "$agentUrl/versions" @auth
+Invoke-RestMethod "$agentUrl/versions/$($version._id)" @auth
 ```
 
-The API tests mock the database operations. Before public deployment, restrict access to the management endpoints. The current backend has no authentication or demo access control. CORS and rate limiting do not authorize writes.
+The API tests mock the database operations. Management requests require a valid reviewer bearer token.
 
 ## Custom tool registration
 
@@ -172,7 +174,7 @@ Types in public metadata are `builtin`, `http`, and `mock`. The existing `parame
 
 On agent creation or update, `allowedTools` accepts up to 20 distinct names from the unified registry. Execution and regression snapshots support an optional `configSnapshot.toolDefinitions` array for compatibility with older records. When present, it must contain one definition per selected tool, including its version and applicable HTTP mapping or mock response. Treat mock data and endpoint templates as non-secret configuration. The future runner should resolve definitions once at the start and reuse the same snapshot on both sides of a regression comparison.
 
-Restrict registration with server-enforced access control before public deployment.
+Custom tool registration requires a valid reviewer bearer token.
 
 ## Internal tool execution
 
@@ -239,3 +241,41 @@ npm --prefix backend run check:gemini-tools
 ```
 
 The smoke check makes up to two live Gemini requests. It asks for one native doctor search, verifies the fictional fixture results, submits the result back to Gemini, and prints the final text plus selected trace events and metrics. It uses no MongoDB operations or custom HTTP endpoints. Automated tests replace the Gemini transport and run without Gemini usage.
+
+## Agent execution and observability
+
+Set `REVIEWER_ACCESS_TOKEN` in the backend environment to a high-entropy URL-safe token of at least 32 characters. Send it as `Authorization: Bearer <token>` on management and execution requests. Keep the configured value out of frontend builds, source, and logs. Serve reviewer traffic over HTTPS when deployed. Protected endpoints return `503 REVIEWER_ACCESS_UNCONFIGURED` when the backend has no token and `401 REVIEWER_ACCESS_REQUIRED` when a configured token is missing or incorrect in the request. `GET /api/health` stays public.
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /api/agents/:agentId/executions` | `{"promptVersionId":"507f1f77bcf86cd799439012","input":"Find a dermatologist in Bengaluru under 500 INR."}` | `201` with the terminal record in `data` and its URL in the `Location` header. Inspect `data.status` for `succeeded` or `failed`. |
+| `GET /api/agents/:agentId/executions?page=1&limit=20` | Optional bounded pagination. | `200` with `data` and `pagination`. List entries are summaries, without input, final response, trace, or snapshot. |
+| `GET /api/agents/:agentId/executions/:executionId` | Agent and execution ObjectIds in the path. | `200` with the complete stored record in `data`. Unknown or cross-agent IDs return `404`. |
+
+Response excerpts for successful and failed runs:
+
+```json
+{"data":{"_id":"507f1f77bcf86cd799439013","source":"playground","status":"succeeded","finalResponse":"Two fictional doctors match.","traceSummary":{"complete":true,"omittedEvents":0,"omittedPayloads":0}}}
+```
+
+```json
+{"data":{"_id":"507f1f77bcf86cd799439014","source":"playground","status":"failed","error":{"code":"GEMINI_RATE_LIMIT","message":"Gemini rate limit or quota was exceeded."}}}
+```
+
+Invalid inputs and IDs return `400`, and missing agents or versions return `404`. Missing tool definitions or invalid snapshots return `409` before execution. Admission limits return `429`. If saving the record is uncertain, `503 EXECUTION_PERSISTENCE_FAILED` returns the allocated ID in `error.details.executionId`. Use the detail route to check whether it exists and see its last saved status.
+
+The execution service checks ownership and resolves the immutable prompt, selected tools, and server settings before saving `pending`, then `running`. The runner receives its snapshot once and keeps the Gemini conversation in memory. It handles tool calls sequentially, sends structured tool errors back for potential recovery, and continues mixed text-and-tool turns. The service saves the terminal record in one final write. A process crash or failed final write can leave a pending or running record. There is no automatic reconciliation in this phase.
+
+Trace events preserve exact structured arguments when they fit and pass the trace filter. Sensitive fields and oversized payloads are marked as omitted. `traceSummary` records payload and event omissions. Known server credentials and Gemini continuation data are kept out of traces. The filter cannot identify every secret in arbitrary user text or result data. A future evaluator must check execution status and trace completeness before making assertions about absent events. Metrics record observed calls and tool outcomes separately, measured run latency, and provider-reported token sums with `complete`, `partial`, or `unavailable` token usage.
+
+Default limits are five model requests, ten requested tool calls eligible for dispatch, a 45-second run deadline, 1,024 output tokens per model request, 4,000 input characters, and 100 trace events or 512 KiB of trace JSON. `maxRounds` counts model requests. All observed tool requests count as attempts, including requests rejected for going over the cap. Calls from the final model request are rejected when there is no model request left to process their results. MongoDB connection selection and socket I/O have separate timeouts. Terminal saving can finish after the run deadline.
+
+Execution POSTs allow ten requests per minute per IP. The process accepts two concurrent runs and reserves from a rolling budget of 60 Gemini requests per hour before each model call. Failed or cancelled requests remain charged. Client disconnects signal cancellation; an upstream provider may still finish and bill a submitted request. These controls are in memory, apply to one backend process, and reset on restart. Configure multi-instance coordination before scaling beyond a single process.
+
+### Real execution smoke check
+
+```sh
+npm --prefix backend run check:execution
+```
+
+The script uses the configured Gemini key and starts a loopback-only API server with an ephemeral reviewer token. It creates a randomly named MongoDB database, registers a fictional mock tool, creates agents and immutable prompts, executes both the built-in and mock workflows, reads the persisted details, and drops the database it created. Use a MongoDB connection with rights to create and drop that disposable database, or point `MONGODB_URI` at a disposable local MongoDB instance. The ordinary API tests use mocked Gemini and MongoDB operations.

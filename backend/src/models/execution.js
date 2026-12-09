@@ -1,15 +1,16 @@
 import { model, Schema } from 'mongoose';
-import { configSnapshotSchema, executionErrorSchema, metricsSchema, reference, traceEventSchema } from './embedded.js';
+import { configSnapshotSchema, executionErrorSchema, metricsSchema, reference, traceEventSchema, traceSummarySchema } from './embedded.js';
 
 const executionSchema = new Schema({
   agentId: { ...reference('Agent'), immutable: true },
   promptVersionId: { ...reference('PromptVersion'), immutable: true },
   source: { type: String, required: true, enum: ['playground', 'test', 'regression'], immutable: true },
-  input: { type: String, required: true, trim: true, maxlength: 30_000 },
+  input: { type: String, required: true, maxlength: 30_000, validate: (input) => Boolean(input.trim()) },
   finalResponse: String,
   status: { type: String, required: true, enum: ['pending', 'running', 'succeeded', 'failed'], default: 'pending' },
   configSnapshot: { type: configSnapshotSchema, required: true, immutable: true },
   trace: { type: [traceEventSchema], default: [] },
+  traceSummary: traceSummarySchema,
   metrics: metricsSchema,
   error: {
     type: executionErrorSchema,

@@ -12,6 +12,7 @@
     "check:services": "node scripts/check-services.js",
     "check:tools": "node scripts/check-tools.js",
     "check:gemini-tools": "node scripts/check-gemini-tools.js",
+    "check:execution": "node scripts/check-execution.js",
     "test": "vitest run"
   },
   "dependencies": {

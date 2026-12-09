@@ -62,8 +62,8 @@ export async function executeTool({ toolCallId, name, args }, {
 
   let invoked = false;
   try {
-    if (!definition) throw new ToolExecutionError('UNKNOWN_TOOL', 'Tool is absent from the execution snapshot.');
     if (!allowedTools.includes(name)) throw new ToolExecutionError('UNAUTHORIZED_TOOL', 'Agent is not allowed to use this tool.');
+    if (!definition) throw new ToolExecutionError('UNKNOWN_TOOL', 'Tool is absent from the execution snapshot.');
     checkActive(deadlineAt, signal);
     validateToolArguments(args, definition.parameterSchema, config.TOOL_MAX_ARGUMENT_BYTES);
     const handler = selectHandler(definition, args, { deadlineAt, signal });

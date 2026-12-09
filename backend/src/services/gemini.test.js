@@ -142,7 +142,7 @@ describe('native function turns and continuation', () => {
 
     const success = await executeTool(first, { allowedTools: [mock.name], toolDefinitions: [mock] });
     const failure = await executeTool(second, { allowedTools: [mock.name], toolDefinitions: [mock] });
-    const unknown = await executeTool(third, { allowedTools: [mock.name], toolDefinitions: [mock] });
+    const unknown = await executeTool(third, { allowedTools: [mock.name, third.name], toolDefinitions: [mock] });
     const history = continueGeminiConversation(contents, turn, [unknown, failure, success]);
     expect(history[0]).toBe(contents[0]);
     expect(history[1]).toBe(raw.candidates[0].content);

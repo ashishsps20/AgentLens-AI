@@ -25,6 +25,8 @@ export const configSnapshotSchema = new Schema({
   timeoutMs: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   maxOutputTokens: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   toolRegistryVersion: { type: String, required: true, trim: true, maxlength: 100 },
+  maxTraceEvents: { type: Number, min: 1, max: 250, validate: Number.isSafeInteger },
+  maxTraceBytes: { type: Number, min: 1024, max: 1_048_576, validate: Number.isSafeInteger },
   toolDefinitions: {
     type: [Schema.Types.Mixed],
     default: undefined,
@@ -55,19 +57,33 @@ export const traceEventSchema = new Schema({
   at: { type: Date, required: true, default: Date.now },
   toolName: {
     type: String,
-    trim: true,
     maxlength: 100,
     required: isToolEvent,
+    validate: (name) => Boolean(name.trim()),
   },
   toolCallId: { type: String, trim: true, maxlength: 200, required: isToolEvent },
   data: Schema.Types.Mixed,
-}, embedded);
+}, { ...embedded, minimize: false });
+
+const countField = { type: Number, min: 0, validate: Number.isSafeInteger };
 
 export const metricsSchema = new Schema({
   latencyMs: { type: Number, min: 0, validate: Number.isFinite },
   inputTokens: { type: Number, min: 0, validate: Number.isSafeInteger },
   outputTokens: { type: Number, min: 0, validate: Number.isSafeInteger },
   totalTokens: { type: Number, min: 0, validate: Number.isSafeInteger },
+  modelRequests: countField,
+  attemptedToolCalls: countField,
+  executedTools: countField,
+  successfulTools: countField,
+  rejectedTools: countField,
+  tokenUsage: { type: String, enum: ['complete', 'partial', 'unavailable'] },
+}, embedded);
+
+export const traceSummarySchema = new Schema({
+  complete: { type: Boolean, required: true },
+  omittedEvents: { ...countField, required: true },
+  omittedPayloads: { ...countField, required: true },
 }, embedded);
 
 export const executionErrorSchema = new Schema({

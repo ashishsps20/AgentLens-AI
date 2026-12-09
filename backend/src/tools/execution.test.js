@@ -83,7 +83,7 @@ describe('internal tool execution', () => {
 
   it('rejects unknown and unauthorized tools without invoking their handlers', async () => {
     const lookup = vi.spyOn(builtinHandlers, 'get');
-    const unknown = await run('missing_tool', {});
+    const unknown = await run('missing_tool', {}, { allowedTools: ['missing_tool'] });
     const unauthorized = await run(search.name, searchArgs, { allowedTools: [] });
     expect(unknown).toMatchObject({ status: 'rejected', error: { code: 'UNKNOWN_TOOL' } });
     expect(unauthorized).toMatchObject({ status: 'rejected', error: { code: 'UNAUTHORIZED_TOOL' } });

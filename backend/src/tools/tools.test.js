@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,9 @@ import { config } from '../config.js';
 import { Agent, Execution, RegressionRun, ToolDefinition } from '../models/index.js';
 import { getBuiltinTool, resolveTool, toolExists } from './registry.js';
 
-const api = request(app);
+const token = randomBytes(32).toString('hex');
+const previousToken = config.REVIEWER_ACCESS_TOKEN;
+const api = request.agent(app).set('Authorization', `Bearer ${token}`);
 const approvedEndpoint = 'https://api.example.com/v1/stores/{storeId}';
 const originalAllowlist = config.HTTP_TOOL_ALLOWED_ENDPOINTS;
 const mockTool = {
@@ -37,6 +40,7 @@ const httpTool = {
 let custom;
 
 beforeEach(() => {
+  config.REVIEWER_ACCESS_TOKEN = token;
   config.HTTP_TOOL_ALLOWED_ENDPOINTS = [approvedEndpoint];
   custom = new Map();
   vi.spyOn(ToolDefinition, 'create').mockImplementation(async (definition) => {
@@ -59,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  config.REVIEWER_ACCESS_TOKEN = previousToken;
   config.HTTP_TOOL_ALLOWED_ENDPOINTS = originalAllowlist;
   vi.restoreAllMocks();
 });

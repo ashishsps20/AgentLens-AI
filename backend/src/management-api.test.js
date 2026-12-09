@@ -1,10 +1,14 @@
+import { randomBytes } from 'node:crypto';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from './app.js';
+import { config } from './config.js';
 import { Agent, PromptVersion, ToolDefinition } from './models/index.js';
 
-const api = request(app);
+const token = randomBytes(32).toString('hex');
+const previousToken = config.REVIEWER_ACCESS_TOKEN;
+const api = request.agent(app).set('Authorization', `Bearer ${token}`);
 const agentsUrl = '/api/agents';
 const unknownId = '000000000000000000000000';
 const agentData = { name: 'Appointment agent', description: 'Finds fictional doctors', allowedTools: ['search_doctors'] };
@@ -21,6 +25,7 @@ function query(value) {
 }
 
 beforeEach(() => {
+  config.REVIEWER_ACCESS_TOKEN = token;
   agents = new Map();
   versions = [];
   vi.spyOn(ToolDefinition, 'distinct').mockResolvedValue([]);
@@ -66,7 +71,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  config.REVIEWER_ACCESS_TOKEN = previousToken;
+  vi.restoreAllMocks();
+});
 
 async function newAgent(fields = agentData) {
   const response = await api.post(agentsUrl).send(fields).expect(201);
