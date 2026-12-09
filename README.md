@@ -279,3 +279,83 @@ npm --prefix backend run check:execution
 ```
 
 The script uses the configured Gemini key and starts a loopback-only API server with an ephemeral reviewer token. It creates a randomly named MongoDB database, registers a fictional mock tool, creates agents and immutable prompts, executes both the built-in and mock workflows, reads the persisted details, and drops the database it created. Use a MongoDB connection with rights to create and drop that disposable database, or point `MONGODB_URI` at a disposable local MongoDB instance. The ordinary API tests use mocked Gemini and MongoDB operations.
+
+## Saved test cases and deterministic assessment
+
+All endpoints below are scoped to an agent and require the reviewer bearer token.
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /api/agents/:agentId/test-cases` | `name`, `input`, and 1–20 `assertions` | `201` with the saved case in `data`. |
+| `GET /api/agents/:agentId/test-cases?page=1&limit=20` | Optional bounded pagination | `200` with the case array and `pagination`. |
+| `GET /api/agents/:agentId/test-cases/:testCaseId` | Test case ObjectId | `200` with the saved case in `data`. |
+| `PATCH /api/agents/:agentId/test-cases/:testCaseId` | At least one of `name`, `input`, or `assertions` | `200` with the updated case. Supply the full array to replace its assertions. |
+| `POST /api/agents/:agentId/test-cases/:testCaseId/run` | `{"promptVersionId":"507f1f77bcf86cd799439012"}` | `201` with `executionId`, `executionStatus`, and `assessment` in `data`. The `Location` header points to the persisted execution. |
+
+Test runs share playground authentication, the same execution POST rate limit, process-wide quotas, concurrency, and deadlines. Invalid requests return `400`; unknown or cross-agent records return `404`. Admission limits return `429` before an execution is created. If the execution cannot be saved, a `503` may include its allocated ID and an unsaved error assessment in `error.details`.
+
+Positive assertions must reference assigned, registered tools when a case is saved. Negative assertions can name an unassigned or unregistered tool. Names are case-sensitive. An argument assertion requires a safe dot-separated path and a bounded JSON `expectedValue`. Explicit `null`, `false`, `0`, and `""` are valid expectations.
+
+| Assertion | Evidence |
+| --- | --- |
+| `tool_attempted` | A matching `tool_call`. A rejected attempt still counts. |
+| `tool_executed` | A matching `tool_started`. A handler that throws still counts as executed. |
+| `tool_not_attempted` | A trustworthy, complete trace with no matching `tool_call`. |
+| `tool_not_executed` | A trustworthy, complete trace with no matching `tool_started`. |
+| `tool_argument_equals` | One attempt must match every argument assertion for the same tool. If the test also asserts execution for that tool, the matching attempt must have a `tool_started` with the same `toolCallId`. |
+
+Argument comparisons are type-sensitive, traverse only own JSON properties, and allow dot paths through nested objects and arrays. A missing value is reported as `observedMissing: true`. An explicit null is reported as `observed: null`. Each argument group uses existential matching, so one qualifying call satisfies the group even if other calls used different arguments. Assertions never inspect the final answer or call Gemini to decide the result.
+
+Terminal execution failures produce an `error` assessment. On a successful execution, direct evidence can prove an assertion even when other trace data was omitted. Absence and argument mismatches require complete evidence when a missing event could change the result. Overall `error` takes precedence if any assertion remains unevaluated, while independently established mismatches remain in `details`. The summary counts `passed`, `failed`, and `unevaluated` assertions. Assessment values that exceed 4 KiB or contain sensitive data are explicitly omitted from the detail after comparison.
+
+The execution stores the test case ID and immutable snapshot before calling Gemini. It saves the assessment with the terminal execution update. Existing playground records can omit these fields. Get the execution at the returned `Location` to read its snapshot and assessment after a test edit or backend restart.
+
+Future regression services can resolve one execution configuration and reuse it with a captured test snapshot through the internal `executeTestSnapshot` function for both versions.
+
+### Manual verification with a disposable database
+
+Start the configured backend and run this PowerShell example. It uses the fictional doctor fixture and the reviewer token entered at the prompt.
+
+```powershell
+$api = 'http://localhost:3000/api'
+$token = [System.Net.NetworkCredential]::new('', (Read-Host 'Reviewer token' -AsSecureString)).Password
+$auth = @{ Headers = @{ Authorization = "Bearer $token" } }
+$json = @{ ContentType = 'application/json' }
+$agent = (Invoke-RestMethod "$api/agents" -Method Post @auth @json -Body (@{
+  name = 'Fictional appointment agent'
+  allowedTools = @('search_doctors')
+} | ConvertTo-Json)).data
+$agentUrl = "$api/agents/$($agent._id)"
+$version = (Invoke-RestMethod "$agentUrl/versions" -Method Post @auth @json -Body (@{
+  systemPrompt = 'For this fictional lookup call search_doctors with specialty Dermatology, city Bengaluru and maxFee 500. Summarize the result.'
+} | ConvertTo-Json)).data
+$assertions = @(
+  @{ type = 'tool_executed'; toolName = 'search_doctors' },
+  @{ type = 'tool_argument_equals'; toolName = 'search_doctors'; argumentPath = 'city'; expectedValue = 'Bengaluru' },
+  @{ type = 'tool_argument_equals'; toolName = 'search_doctors'; argumentPath = 'maxFee'; expectedValue = 500 }
+)
+$test = (Invoke-RestMethod "$agentUrl/test-cases" -Method Post @auth @json -Body (@{
+  name = 'Dermatology fee cap'
+  input = 'Search fictional Dermatology doctors in Bengaluru with a maximum fee of 500 INR.'
+  assertions = $assertions
+} | ConvertTo-Json -Depth 8)).data
+$testUrl = "$agentUrl/test-cases/$($test._id)"
+$runBody = @{ promptVersionId = $version._id } | ConvertTo-Json
+$first = (Invoke-RestMethod "$testUrl/run" -Method Post @auth @json -Body $runBody).data
+$detailUrl = "$agentUrl/executions/$($first.executionId)"
+$before = (Invoke-RestMethod $detailUrl @auth).data
+$before.trace | ConvertTo-Json -Depth 12
+$before.assessment | ConvertTo-Json -Depth 12
+
+$assertions[2].expectedValue = 400
+Invoke-RestMethod $testUrl -Method Patch @auth @json -Body (@{ assertions = $assertions } | ConvertTo-Json -Depth 8)
+$later = (Invoke-RestMethod "$testUrl/run" -Method Post @auth @json -Body $runBody).data
+$later.assessment | ConvertTo-Json -Depth 12
+$after = (Invoke-RestMethod $detailUrl @auth).data
+if (($before.testSnapshot | ConvertTo-Json -Depth 12) -cne ($after.testSnapshot | ConvertTo-Json -Depth 12) -or
+    ($before.assessment | ConvertTo-Json -Depth 12) -cne ($after.assessment | ConvertTo-Json -Depth 12)) {
+  throw 'Historical test evidence changed'
+}
+```
+
+The live model can choose different calls. For repeatable passing, failing, and incomplete-evidence fixtures without using Gemini, run `npm --prefix backend test -- src/evaluation/evaluator.test.js`.

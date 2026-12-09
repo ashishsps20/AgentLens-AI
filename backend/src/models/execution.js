@@ -1,11 +1,17 @@
 import { model, Schema } from 'mongoose';
-import { configSnapshotSchema, executionErrorSchema, metricsSchema, reference, traceEventSchema, traceSummarySchema } from './embedded.js';
+import {
+  assessmentSchema, configSnapshotSchema, executionErrorSchema, metricsSchema,
+  reference, testSnapshotSchema, traceEventSchema, traceSummarySchema,
+} from './embedded.js';
 
 const executionSchema = new Schema({
   agentId: { ...reference('Agent'), immutable: true },
   promptVersionId: { ...reference('PromptVersion'), immutable: true },
   source: { type: String, required: true, enum: ['playground', 'test', 'regression'], immutable: true },
   input: { type: String, required: true, maxlength: 30_000, validate: (input) => Boolean(input.trim()) },
+  testCaseId: { ...reference('TestCase', false), immutable: true },
+  testSnapshot: { type: testSnapshotSchema, immutable: true },
+  assessment: assessmentSchema,
   finalResponse: String,
   status: { type: String, required: true, enum: ['pending', 'running', 'succeeded', 'failed'], default: 'pending' },
   configSnapshot: { type: configSnapshotSchema, required: true, immutable: true },
@@ -27,11 +33,26 @@ executionSchema.pre('validate', function () {
   if (this.completedAt && ['pending', 'running'].includes(this.status)) {
     this.invalidate('completedAt', 'Only finished executions have a completion timestamp.');
   }
+  if (Boolean(this.testCaseId) !== Boolean(this.testSnapshot)) {
+    this.invalidate('testSnapshot', 'A test case reference and snapshot must be stored together.');
+  }
+});
+
+function rejectTestSnapshotEdit() {
+  throw new Error('A saved test case snapshot cannot be changed.');
+}
+
+executionSchema.pre('save', function () {
+  if (!this.isNew && (this.isModified('testSnapshot') || this.isModified('testCaseId'))) rejectTestSnapshotEdit();
 });
 
 function rejectUnsafeUpdate(update, options) {
   if (Array.isArray(update) || options.overwriteImmutable || options.strict === false || update?.$rename) {
     throw new Error('Use an update that preserves immutable execution fields.');
+  }
+  for (const [key, value] of Object.entries(update ?? {})) {
+    const paths = key.startsWith('$') ? Object.keys(value ?? {}) : [key];
+    if (paths.some((path) => /^(?:testSnapshot|testCaseId)(?:\.|$)/.test(path))) rejectTestSnapshotEdit();
   }
 }
 

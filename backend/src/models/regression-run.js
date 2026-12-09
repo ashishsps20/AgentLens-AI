@@ -1,11 +1,5 @@
 import { model, Schema } from 'mongoose';
-import { assessmentSchema, assertionList, configSnapshotSchema, finalAssessmentStatuses, reference } from './embedded.js';
-
-const testSnapshotSchema = new Schema({
-  name: { type: String, required: true, trim: true, maxlength: 120 },
-  input: { type: String, required: true, trim: true, maxlength: 30_000 },
-  assertions: assertionList,
-}, { _id: false });
+import { assessmentSchema, configSnapshotSchema, finalAssessmentStatuses, reference, testSnapshotSchema } from './embedded.js';
 
 const regressionCaseSchema = new Schema({
   testCaseId: reference('TestCase'),

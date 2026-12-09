@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { assessmentError, evaluateExecution } from '../evaluation/evaluator.js';
 import { executionLimiter } from '../execution/limits.js';
 import { runAgent } from '../execution/runner.js';
 import { containsCredential, snapshotContainsSensitiveData } from '../execution/trace.js';
@@ -13,7 +14,7 @@ function invalidToolConfiguration() {
   return new ApiError(409, 'EXECUTION_CONFIGURATION_INVALID', 'One or more tool definitions or execution settings are invalid.');
 }
 
-async function resolveSnapshot(agent, resolvedConfig) {
+export async function resolveExecutionConfig(agent, resolvedConfig) {
   const settings = {
     model: config.GEMINI_MODEL,
     maxRounds: config.EXECUTION_MAX_ROUNDS,
@@ -51,12 +52,18 @@ function persistenceError(record) {
 }
 
 export async function createExecution({
-  agentId, promptVersionId, input, source, signal, resolvedConfig,
+  agentId, promptVersionId, input, source, signal, resolvedConfig, testContext,
 }, { limiter = executionLimiter, runner = runAgent } = {}) {
   const credentials = [config.REVIEWER_ACCESS_TOKEN, config.GEMINI_API_KEY, config.MONGODB_URI].filter(Boolean);
   if (typeof input !== 'string' || !input.trim() || input.length > config.EXECUTION_MAX_INPUT_CHARS
       || containsCredential(input, credentials)) {
     throw new ApiError(400, 'INVALID_EXECUTION_INPUT', 'Execution input is invalid or contains server credentials.');
+  }
+  if ((source === 'test' && !testContext) || (testContext && (
+    !testContext.testCaseId || testContext.testSnapshot?.input !== input
+    || containsCredential(JSON.stringify(testContext.testSnapshot), credentials)
+  ))) {
+    throw new ApiError(409, 'EXECUTION_CONFIGURATION_INVALID', 'The execution test snapshot is invalid.');
   }
 
   const release = limiter.acquire();
@@ -65,11 +72,17 @@ export async function createExecution({
     const agent = await getAgent(agentId);
     const version = await PromptVersion.findOne({ _id: promptVersionId, agentId }).lean();
     if (!version) throw new ApiError(404, 'VERSION_NOT_FOUND', 'Prompt version not found.');
-    const snapshot = await resolveSnapshot(agent, resolvedConfig);
+    const snapshot = await resolveExecutionConfig(agent, resolvedConfig);
     if (snapshotContainsSensitiveData(snapshot, credentials) || containsCredential(version.systemPrompt, credentials)) {
       throw invalidToolConfiguration();
     }
-    const record = new Execution({ agentId, promptVersionId, source, input, configSnapshot: snapshot });
+    const record = new Execution({
+      agentId, promptVersionId, source, input, configSnapshot: snapshot,
+      ...(testContext ? {
+        testCaseId: testContext.testCaseId, testSnapshot: testContext.testSnapshot,
+        assessment: { status: 'not_evaluated' },
+      } : {}),
+    });
     try {
       await record.validate();
     } catch (error) {
@@ -101,6 +114,14 @@ export async function createExecution({
       };
     }
     record.set({ ...outcome, completedAt: new Date() });
+    if (testContext) {
+      const storedEvidence = record.toObject();
+      try {
+        record.assessment = evaluateExecution(storedEvidence.testSnapshot, storedEvidence, { credentials });
+      } catch {
+        record.assessment = assessmentError('The evaluation could not be completed.', storedEvidence.testSnapshot.assertions, credentials);
+      }
+    }
     try {
       await record.save();
     } catch {
@@ -116,7 +137,7 @@ export async function listExecutions(agentId, { page, limit }) {
   await getAgent(agentId);
   const filter = { agentId };
   const [data, total] = await Promise.all([
-    Execution.find(filter).select('-trace -configSnapshot -input -finalResponse')
+    Execution.find(filter).select('-trace -configSnapshot -input -finalResponse -testSnapshot -assessment.details')
       .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Execution.countDocuments(filter),
   ]);

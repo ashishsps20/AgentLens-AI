@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { argumentAssertion, assertionTypes, isBoundedExpectedValue, isSafeArgumentPath, maxAssertions } from '../evaluation/assertions.js';
 import { maxAgentTools, snapshotToolSchema } from '../tools/definition.js';
 
 const embedded = { _id: false };
@@ -91,24 +92,22 @@ export const executionErrorSchema = new Schema({
   message: { type: String, required: true, trim: true, maxlength: 2000 },
 }, embedded);
 
-const argumentAssertion = 'tool_argument_equals';
-
 const assertionSchema = new Schema({
   type: {
     type: String,
     required: true,
-    enum: ['tool_attempted', 'tool_executed', argumentAssertion, 'tool_not_attempted', 'tool_not_executed'],
+    enum: assertionTypes,
   },
   toolName: { type: String, required: true, trim: true, maxlength: 100 },
   argumentPath: {
     type: String,
     trim: true,
     maxlength: 200,
-    match: /^[^.\s]+(?:\.[^.\s]+)*$/,
+    validate: { validator: isSafeArgumentPath, message: 'Use a safe dot-separated argument path.' },
     required() { return this.type === argumentAssertion; },
   },
-  expectedValue: Schema.Types.Mixed,
-}, embedded);
+  expectedValue: { type: Schema.Types.Mixed, validate: isBoundedExpectedValue },
+}, { ...embedded, minimize: false });
 
 assertionSchema.pre('validate', function () {
   if (this.type === argumentAssertion && this.expectedValue === undefined) {
@@ -123,10 +122,16 @@ export const assertionList = {
   type: [assertionSchema],
   required: true,
   validate: {
-    validator: (assertions) => assertions.length > 0 && assertions.every(Boolean),
-    message: 'Provide at least one assertion and omit empty entries.',
+    validator: (assertions) => assertions.length > 0 && assertions.length <= maxAssertions && assertions.every(Boolean),
+    message: 'Provide between 1 and 20 assertions without empty entries.',
   },
 };
+
+export const testSnapshotSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  input: { type: String, required: true, trim: true, maxlength: 30_000 },
+  assertions: assertionList,
+}, { ...embedded, minimize: false });
 
 const assessmentDetailSchema = new Schema({
   assertionIndex: {
@@ -134,17 +139,27 @@ const assessmentDetailSchema = new Schema({
     required() { return this.state === 'passed' || this.state === 'failed'; },
   },
   state: { type: String, required: true, enum: ['passed', 'failed', 'error'] },
+  type: { type: String, enum: assertionTypes },
+  toolName: { type: String, maxlength: 100 },
   expected: Schema.Types.Mixed,
   observed: Schema.Types.Mixed,
+  observedMissing: Boolean,
+  expectedOmitted: Boolean,
+  observedOmitted: Boolean,
   message: { type: String, required: true, trim: true, maxlength: 2000 },
   toolCallId: { type: String, trim: true, maxlength: 200 },
-}, embedded);
+}, { ...embedded, minimize: false });
 
 export const finalAssessmentStatuses = ['passed', 'failed', 'error'];
 
 export const assessmentSchema = new Schema({
   status: { type: String, required: true, enum: [...finalAssessmentStatuses, 'not_evaluated'] },
   details: { type: [assessmentDetailSchema], default: [] },
+  summary: new Schema({
+    passed: { ...countField, required: true },
+    failed: { ...countField, required: true },
+    unevaluated: { ...countField, required: true },
+  }, embedded),
 }, embedded);
 
 assessmentSchema.pre('validate', function () {
@@ -152,7 +167,7 @@ assessmentSchema.pre('validate', function () {
   const valid = {
     passed: states.every((state) => state === 'passed'),
     failed: states.includes('failed') && states.every((state) => state === 'passed' || state === 'failed'),
-    error: states.includes('error') && states.every((state) => state === 'passed' || state === 'error'),
+    error: states.includes('error') && states.every((state) => ['passed', 'failed', 'error'].includes(state)),
     not_evaluated: states.length === 0,
   };
   if (valid[this.status] === false) this.invalidate('details', 'Assessment details must match the assessment status.');

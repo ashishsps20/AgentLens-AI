@@ -179,7 +179,7 @@ describe('agent execution APIs with mocked model and persistence', () => {
       data: [second], pagination: { page: 2, limit: 1, total: 2, totalPages: 2 },
     });
     expect(Execution.find).toHaveBeenCalledExactlyOnceWith({ agentId });
-    expect(projection).toHaveBeenCalledWith('-trace -configSnapshot -input -finalResponse');
+    expect(projection).toHaveBeenCalledWith('-trace -configSnapshot -input -finalResponse -testSnapshot -assessment.details');
     expect(sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
     await api.get(`${url}?limit=101`).expect(400);
   });

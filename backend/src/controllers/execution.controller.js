@@ -1,19 +1,16 @@
+import { cancelOnDisconnect } from '../middleware/execution-request.js';
 import * as executions from '../services/execution.service.js';
 
 export async function createExecution(_req, res) {
   const { params, body } = res.locals.input;
-  const cancellation = new AbortController();
-  const onClose = () => {
-    if (!res.writableEnded) cancellation.abort();
-  };
-  res.once('close', onClose);
+  const { signal, dispose } = cancelOnDisconnect(res);
   try {
     const data = await executions.createExecution({
-      ...body, agentId: params.agentId, source: 'playground', signal: cancellation.signal,
+      ...body, agentId: params.agentId, source: 'playground', signal,
     });
     if (!res.destroyed) res.status(201).location(`/api/agents/${params.agentId}/executions/${data.id}`).json({ data });
   } finally {
-    res.off('close', onClose);
+    dispose();
   }
 }
 

@@ -8,7 +8,7 @@ export function containsCredential(value, credentials) {
   return typeof value === 'string' && credentials.some((secret) => secret && value.includes(secret));
 }
 
-function inspectJson(value, credentials) {
+export function inspectTracePayload(value, credentials = []) {
   let omitted;
   try {
     const encoded = JSON.stringify(value, (key, item) => {
@@ -50,7 +50,7 @@ export function createTraceCollector({ maxEvents, maxBytes, credentials = [] }) 
     };
     let omitted = sensitiveName ? 'sensitive_data' : undefined;
     if (data !== undefined && !omitted) {
-      const payload = inspectJson(data, credentials);
+      const payload = inspectTracePayload(data, credentials);
       omitted = payload.omitted;
       if (!omitted) {
         if (Buffer.byteLength(payload.encoded) > maxBytes - bytes) omitted = 'trace_byte_limit';
@@ -79,5 +79,5 @@ export function createTraceCollector({ maxEvents, maxBytes, credentials = [] }) 
 export function snapshotContainsSensitiveData(snapshot, credentials) {
   // Parameter declarations describe fields. Mock responses can contain actual secret values.
   return containsCredential(JSON.stringify(snapshot), credentials)
-    || snapshot.toolDefinitions?.some((tool) => tool?.type === 'mock' && inspectJson(tool.mockResponse, credentials).omitted);
+    || snapshot.toolDefinitions?.some((tool) => tool?.type === 'mock' && inspectTracePayload(tool.mockResponse, credentials).omitted);
 }
