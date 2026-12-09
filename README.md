@@ -56,8 +56,6 @@ The browser uses a 180-second timeout for expensive POSTs. On a lost connection,
 
 ## Verification
 
-The [Phase 09 audit](PHASE-09-AUDIT.md) records the security findings, live browser results, deployment settings and isolated verification procedure.
-
 ```sh
 npm --prefix backend test
 npm --prefix frontend test
