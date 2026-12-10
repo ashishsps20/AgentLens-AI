@@ -25,6 +25,12 @@ Captured from the running application with a fictional local account. The invent
 
 ![Tool registry showing fictional built-in tools and a custom inventory mock](docs/images/tool-registry.png)
 
+## Demo video
+
+
+https://github.com/user-attachments/assets/4cea699e-04bb-48ef-9fbf-fd6ceae7525a
+
+
 ## System design
 
 ```mermaid
